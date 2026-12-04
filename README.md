@@ -129,10 +129,10 @@ jobs:
   codeql4perl:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check out CodeQL4Perl
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: <owner>/CodeQL4Perl
           path: .codeql4perl
@@ -227,6 +227,32 @@ Exit codes: `0` success, `1` error (or findings with `--fail-on-findings`),
 | `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values | 798 | error |
 | `perl/world-writable-file` | `chmod` with `0777`, `0666` and similar modes | 732 | warning |
 | `perl/metrics` | Database statistics (a `metric` query, not a finding) | - | - |
+
+### Suppressing a finding
+
+An accepted finding from a sink-based query can be marked in place with a
+comment on the sink's line:
+
+```perl
+system("ls $dir");   # codeql4perl-ignore [perl/command-injection]
+```
+
+On a line of its own the comment applies to the next line, which suits a
+multi-line call, and without a query id it silences every sink-based query on
+that line:
+
+```perl
+# codeql4perl-ignore [perl/path-traversal]
+mkdir($dir);
+
+mkdir($cache);       # codeql4perl-ignore
+```
+
+Suppression happens during extraction, so suppressed sinks never appear in
+`taint_sinks`, `taint_flows` or any output format. The query id is the one in
+brackets on each result. Only the sink-based queries are affected (command,
+code and SQL injection, path traversal, format string, regex injection and
+unsafe deserialization); the literal- and call-pattern queries are not.
 
 ## How it works
 
@@ -508,7 +534,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-270 assertions across fourteen files: the interpolation scanner, the extractor's
+273 assertions across fifteen files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -521,11 +547,15 @@ values from `GetOptions` reaching sinks, a file-scope `return` not warning,
 the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
 package line, subroutine references such as `&Foo::bar` not being recorded as
-variables, and the CLI end to end.
+variables, inline `codeql4perl-ignore` comments removing only the named
+query's sinks, and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extract 5,265 lines of Perl in about 2.6 seconds, most of it PPI parsing, with
-no findings.
+extracts 5,554 lines of Perl in about 3 seconds, most of it PPI parsing. It
+reports two path-traversal findings, both expected rather than bugs: the `-o`
+output path passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:402`) and a query
+file name taken from `@argv` (`CodeQL4Perl/QL.pm:195`) are user-named files
+that the tool deliberately opens.
 
 ## Layout
 

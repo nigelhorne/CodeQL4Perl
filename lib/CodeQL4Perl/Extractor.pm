@@ -137,6 +137,17 @@ our %SOURCE_CALL = (
 
 our %ASSIGN_OP = map { $_ => 1 } qw(.= ||= &&= //= += -= *= /= %= x= **= <<= >>= =);
 
+# Taint kinds and the query id that reports them, for inline suppressions.
+our %SINK_QUERY_ID = (
+    CommandInjection      => 'perl/command-injection',
+    CodeInjection         => 'perl/code-injection',
+    SqlInjection          => 'perl/sql-injection',
+    PathTraversal         => 'perl/path-traversal',
+    FormatString          => 'perl/format-string',
+    RegexInjection        => 'perl/regex-injection',
+    UnsafeDeserialization => 'perl/unsafe-deserialization',
+);
+
 # ---------------------------------------------------------------------------
 # Construction
 # ---------------------------------------------------------------------------
@@ -212,6 +223,7 @@ sub extract_source {
     $self->{path}    = $relpath;
     $self->{text}    = $text;
     $self->{pkg}     = 'main';
+    $self->{suppressions} = _parse_suppressions($doc, $text);
     $self->{counts}{files}++;
     $self->{counts}{lines} += $lines;
 
@@ -1539,6 +1551,7 @@ sub _sinks_for_call {
     my ($self, $cid, $cnode, $name, $is_method, $args, $ctx) = @_;
 
     my $nargs = scalar @$args;
+    my $call_line = $self->{db}->node_line($cnode);
     my @specs;
 
     if ($name eq 'open') {
@@ -1595,6 +1608,9 @@ sub _sinks_for_call {
             next if $seen->{ $spec->{kind} . ':' . $pos }++;
             my $node = $arg_node_for->($pos);
             my $line = $self->{db}->node_line($node);
+            next if $self->_sink_suppressed($spec->{kind}, $line)
+                || (defined $call_line && $call_line != $line
+                    && $self->_sink_suppressed($spec->{kind}, $call_line));
             $self->{db}->insert('taint_sinks', {
                 node        => $node,
                 kind        => $spec->{kind},
@@ -1608,6 +1624,49 @@ sub _sinks_for_call {
         }
     }
     return 1;
+}
+
+# `# codeql4perl-ignore [query-id, ...]` silences the sinks on its own line,
+# and on the next line when the comment stands alone. With no query id it
+# silences every suppressed query for those lines.
+sub _parse_suppressions {
+    my ($doc, $text) = @_;
+    my @lines = split /\n/, $text, -1;
+    my %by_line;
+
+    # PPI's find() hands back an array reference even in list context.
+    for my $comment (@{ $doc->find('PPI::Token::Comment') || [] }) {
+        my $content = $comment->content;
+        next unless $content =~ /^\s*#\s*codeql4perl-ignore\b(.*)$/;
+        my $rest = $1 // '';
+
+        my @ids;
+        if ($rest =~ /^\s*\[([^\]]*)\]/) {
+            @ids = grep { length } split /[\s,]+/, $1;
+        }
+        elsif ($rest =~ /^\s+([A-Za-z0-9_.\/-]+)/) {
+            @ids = ($1);
+        }
+
+        my $line = $comment->line_number or next;
+        my $col  = $comment->column_number;
+        my $prefix = defined $col ? substr($lines[$line - 1] // '', 0, $col - 1) : '';
+        my $entry = { ids => { map { $_ => 1 } @ids }, all => (@ids ? 0 : 1) };
+
+        $by_line{$line} = $entry;
+        $by_line{$line + 1} = $entry if $prefix =~ /^\s*$/;
+    }
+    return \%by_line;
+}
+
+sub _sink_suppressed {
+    my ($self, $kind, $line) = @_;
+    return 0 unless defined $line;
+    my $suppressions = $self->{suppressions} or return 0;
+    my $entry = $suppressions->{$line} or return 0;
+    return 1 if $entry->{all};
+    my $id = $SINK_QUERY_ID{$kind} or return 0;
+    return $entry->{ids}{$id} ? 1 : 0;
 }
 
 # ---------------------------------------------------------------------------

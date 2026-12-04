@@ -12,7 +12,9 @@ jobs:
     name: Tests and self-analysis
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # v7 initialises the local repository with the remote's object format;
+      # this repository uses SHA-256, which earlier versions cannot fetch.
+      - uses: actions/checkout@v7
 
       - name: Set up Perl
         uses: shogo82148/actions-setup-perl@v1

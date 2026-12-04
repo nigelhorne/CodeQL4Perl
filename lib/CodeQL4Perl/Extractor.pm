@@ -948,6 +948,17 @@ sub _region {
             if ($after_arrow) {
                 my ($args, $next_i) = $self->_collect_args(\@els, $i + 1);
                 my ($name, $ns) = $self->_split_name($w);
+
+                # `Package->method` names its class in the code: the bareword
+                # left of the arrow is the call's namespace, so it resolves
+                # without falling back to a bare name match.
+                if (!defined $ns && $i >= 2) {
+                    my $before = $els[ $i - 2 ];
+                    if ($before->isa('PPI::Token::Word')
+                        && $before->content =~ /^[A-Za-z_]\w*(?:::\w+)*$/) {
+                        $ns = $before->content;
+                    }
+                }
                 my ($cid, $cnode) = $self->_record_call(
                     name      => $name,
                     namespace => $ns,

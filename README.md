@@ -353,9 +353,15 @@ A work-list dataflow over the extracted facts:
   defines the same name, and `Module::sub(...)` resolves to the
   package-qualified subroutine. An object built as `Class->new(...)` or
   `bless {...}, 'Class'` remembers its class, so `$obj->method(...)` resolves
-  to `Class::method`. Taint therefore flows through helpers and methods in
-  other files of the same database, and a finding is reported at the sink
-  inside the helper.
+  to `Class::method`. The class also follows the object when it is passed to
+  another file: a helper's parameter takes the class of the argument at its
+  call site, so `$obj->method(...)` inside that helper dispatches to the class
+  the caller built. Targets are re-evaluated as class information arrives: a
+  method call first matched by a same-named sub in the caller's package moves
+  to the class's own method once the object's class is known, and a parameter
+  that receives several classes tries them in call-site source order. Taint
+  therefore flows through helpers and methods in other files of the same
+  database, and a finding is reported at the sink inside the helper.
 
 Interprocedural flow is handled by binding call-site arguments to callee
 parameters and callee `return` statements back to callers, iterated to a fixed
@@ -523,6 +529,11 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   variable is tainted at a use if the most recent preceding assignment in the
   same sub (or a parameter, or a package-level assignment) is tainted. There
   is no CFG, so branches and loops are approximated.
+* **Interprocedural depth is limited to ten call hops.** Depth counts hand-offs
+  between subroutines, not evaluation steps: reading a variable's own
+  assignment, or a call's own argument expression, is free, so a straight chain
+  of calls is followed for ten hand-offs. A flow that needs more hops is
+  reported as no flow rather than as a path cut short.
 * **Lexical scoping is modelled textually, not by closure analysis.** A
   declaration is visible from its line to the end of its block, and to
   subroutines defined later in the same file. `for my $x (...)` declares `$x` in
@@ -538,10 +549,16 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   imports and package-qualified `Module::sub(...)` calls resolve to another
   file; an import belongs to the package that made it, so two packages in one
   file may import a same-named helper from different modules. A module's
-  default `@EXPORT` list is not consulted. Method calls are dispatched only
-  for classes visible from a simple `Class->new(...)` or `bless {...}, 'Class'`
-  assignment; inheritance, `$class->new`, and objects built in one file and
-  used in another are not followed.
+  default `@EXPORT` list is not consulted. Method calls are dispatched for
+  classes visible from a simple `Class->new(...)` or `bless {...}, 'Class'`
+  assignment, including an object handed to a helper in another file as a call
+  argument (classes are tried in call-site source order, and one target is
+  followed per parameter). A `Package->method` call resolves through the
+  package named in the source; an unresolved method call is not matched to a
+  sub that merely shares its name, and a method's result does not inherit its
+  receiver's taint, so an accessor returning user input stored in the object
+  is not followed. Inheritance, `$class->new`, and objects passed inside a
+  data structure or stored for a later call are not followed.
 * **Dynamic Perl is out of reach.** Symbolic references, `eval` of computed
   code, tied variables, `AUTOLOAD`, and values passing through a database or
   serialised file are not followed. Reading a file (`<$fh>`, `read_file`) is
@@ -559,7 +576,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-300 assertions across twenty files: the interpolation scanner, the extractor's
+320 assertions across twenty-five files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -575,16 +592,28 @@ package line, subroutine references such as `&Foo::bar` not being recorded as
 variables, inline `codeql4perl-ignore` comments removing only the named
 query's sinks, imported and package-qualified calls reaching sinks in another
 module, per-package import resolution when one file has two packages, class
-methods reached through `new` and `bless` objects, SARIF
+methods reached through `new` and `bless` objects, an object built in one file
+dispatching its method after being passed to a helper in another (with two
+classes defining that method), a method call first matched by a same-named sub
+in the caller's package that moves to the class method once the class is known,
+a parameter with two classes following the first call site in source order, a
+sink eight call hops from its source still being reached while a
+shallower depth limit loses it, a chain one hop past the limit staying
+unreported until the limit is raised, a method result not inheriting its
+receiver's taint and a method name not matching an unrelated same-named sub,
+SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 5,554 lines of Perl in about 3 seconds, most of it PPI parsing. It
-reports two path-traversal findings, both expected rather than bugs: the `-o`
-output path passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:402`) and a query
-file name taken from `@argv` (`CodeQL4Perl/QL.pm:195`) are user-named files
-that the tool deliberately opens.
+extracts 6,053 lines of Perl in about 3 seconds, most of it PPI parsing. It
+reports four findings, all expected rather than bugs: the `-o` output path
+passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:437`), a baseline log named on
+the command line (`CLI.pm:410`), a query file taken from `@argv`
+(`CodeQL4Perl/QL.pm:195`), and that file's text reaching the SQL string
+prepared in `CodeQL4Perl/Engine.pm:50`. Every one is a file the tool is asked
+to read, compile or write by the person running it, not a value from a remote
+request.
 
 ### Fuzzing
 

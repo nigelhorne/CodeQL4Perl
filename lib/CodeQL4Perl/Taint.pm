@@ -40,7 +40,12 @@ our %SANITIZER = map { $_ => 1 } qw(
     encode_entities escapeHTML escape_html html_escape quote
 );
 
-our $MAX_DEPTH  = 10;
+# Interprocedural hops followed before a flow is given up.  A hop is a call
+# into a callee (its return statements) or out to a caller (its arguments), not
+# every evaluation step: reading a variable's own assignment, or a call's own
+# argument expression, costs nothing, so a straight chain of calls is followed
+# for $MAX_HOPS hand-offs rather than about half that.
+our $MAX_HOPS   = 10;
 our $MAX_SWEEPS = 6;
 
 sub new {
@@ -208,14 +213,18 @@ sub _load {
     my ($self) = @_;
     my $db = $self->{db};
 
+    for my $row (@{ $db->select_all('SELECT id, path FROM files') }) {
+        $self->{file_path}{ $row->{id} } = $row->{path};
+    }
+
     for my $row (@{ $db->select_all('SELECT name, id FROM variables') }) {
         $self->{var_names}{ $row->{id} } = $row->{name};
     }
 
     $self->{calls} = {};
     for my $row (@{ $db->select_all(
-        'SELECT id, name, node, sub, file, package, is_method, is_builtin,
-                invocant, nargs, assignment, variable
+        'SELECT id, name, node, sub, file, package, namespace, is_method,
+                is_builtin, invocant, nargs, assignment, variable, line, col
          FROM calls') }) {
         $self->{calls}{ $row->{id} } = { %$row, args => {} };
     }
@@ -327,18 +336,18 @@ sub _load {
     return 1;
 }
 
-# The class name an assignment gives its variable, if it uses one of the two
-# simple construction forms.
-sub _assigned_class {
-    my ($self, $assignment) = @_;
-    my $text = $self->{db}->node_text($assignment->{rhs_node});
+# The class name an expression constructs, if it uses one of the two simple
+# forms: `Class->new(...)` or `bless {...}, 'Class'`.
+sub _expression_class {
+    my ($self, $text, $nested_calls, $package) = @_;
+    return undef unless defined $text;
     return $1 if $text =~ /^\s*([A-Za-z_]\w*(?:::\w+)*)\s*->\s*new\b/;
 
     return undef unless $text =~ /^\s*bless\b/;
 
     # bless is not always recorded as a call, so read its class argument from
     # the recorded call when available and from the expression text otherwise.
-    for my $cid (split /,/, $assignment->{nested_calls} // '') {
+    for my $cid (split /,/, $nested_calls // '') {
         my $call = $self->{calls}{$cid} or next;
         next unless ($call->{name} // '') eq 'bless';
         my $arg = $call->{args}{1} or next;
@@ -346,11 +355,19 @@ sub _assigned_class {
         return $class if defined $class;
     }
     if ($text =~ /,\s*([A-Za-z_]\w*(?:::\w+)*|'[^']*'|"[^"]*"|__PACKAGE__)\s*;?\s*$/) {
-        my $package = $self->{subs}{ $assignment->{sub} }
-            ? $self->{subs}{ $assignment->{sub} }{package} : undef;
         return $self->_class_name($1, $package);
     }
     return undef;
+}
+
+# The class name an assignment gives its variable.
+sub _assigned_class {
+    my ($self, $assignment) = @_;
+    my $package = $assignment->{sub} && $self->{subs}{ $assignment->{sub} }
+        ? $self->{subs}{ $assignment->{sub} }{package} : undef;
+    return $self->_expression_class(
+        $self->{db}->node_text($assignment->{rhs_node}),
+        $assignment->{nested_calls}, $package);
 }
 
 sub _class_name {
@@ -364,28 +381,144 @@ sub _class_name {
     return undef;
 }
 
-# The class of the object in a method call's invocant variable, using the most
-# recent construction before the call in the same subroutine.
-sub _class_of {
-    my ($self, $vid, $call) = @_;
-    my $list = $self->{classes_by_var}{$vid} or return undef;
-    my @same = grep {
-        defined $call->{sub} && defined $_->{sub} && $_->{sub} == $call->{sub}
-            && $_->{line} <= ($call->{line} // 0)
-    } @$list;
-    my @pool = @same ? @same : @$list;
-    my ($latest) = sort { $b->{line} <=> $a->{line} || $b->{id} <=> $a->{id} } @pool;
-    return $latest ? $latest->{class} : undef;
+# Every class the object held by a variable may have at ($sub, $line), in a
+# deterministic order: the most recent construction assigned to it, or - when
+# the variable is a parameter - the classes of the arguments at its call
+# sites, ordered by source position.
+sub _var_classes {
+    my ($self, $vid, $sub, $line, $depth) = @_;
+    return [] unless defined $vid;
+    return [] if $depth > $MAX_HOPS;
+    $line = 0 unless defined $line;
+
+    my $key = join(':', $vid, $sub // '', $line);
+    my $memo = $self->{class_memo}{$key};
+    return $memo if defined $memo;
+    $self->{class_memo}{$key} = [];    # recursion guard
+
+    my @classes;
+    if (my $list = $self->{classes_by_var}{$vid}) {
+        my @same = grep {
+            defined $sub && defined $_->{sub} && $_->{sub} == $sub
+                && $_->{line} <= $line
+        } @$list;
+        my @pool = @same ? @same : @$list;
+        my ($latest) = sort {
+            $b->{line} <=> $a->{line} || $b->{id} <=> $a->{id}
+        } @pool;
+        push @classes, $latest->{class} if $latest;
+    }
+
+    if (!@classes && defined $sub) {
+        my $pos = $self->{param_pos}{ $sub . ':' . $vid };
+        @classes = @{ $self->_param_classes($sub, $pos, $depth + 1) }
+            if defined $pos;
+    }
+
+    $self->{class_memo}{$key} = \@classes;
+    return \@classes;
 }
 
+# The classes a parameter receives, deduplicated and ordered by call-site
+# source position, so the choice does not depend on hash iteration order.
+sub _param_classes {
+    my ($self, $sub, $pos, $depth) = @_;
+    return [] if $depth > $MAX_HOPS;
+
+    my $is_method = $self->{subs}{$sub}{is_method} ? 1 : 0;
+    return [] if $is_method && $pos == 0;    # $self is the receiver
+    my $arg_pos = $pos - ($is_method ? 1 : 0);
+    return [] if $arg_pos < 0;
+
+    my $key = "$sub:$pos";
+    my $memo = $self->{class_param_memo}{$key};
+    return $memo if defined $memo;
+    $self->{class_param_memo}{$key} = [];    # recursion guard
+
+    my (%seen, @classes);
+    for my $cid ($self->_ordered_call_sites($sub)) {
+        my $call = $self->{calls}{$cid};
+        my $arg = $call->{args}{$arg_pos} or next;
+        for my $class (@{ $self->_arg_classes($arg, $call, $depth) }) {
+            push @classes, $class unless $seen{$class}++;
+        }
+    }
+
+    $self->{class_param_memo}{$key} = \@classes;
+    return \@classes;
+}
+
+# The classes an argument expression can carry: a construction in the argument
+# itself, or the classes of the variables it references.
+sub _arg_classes {
+    my ($self, $arg, $call, $depth) = @_;
+    return [] if $depth > $MAX_HOPS;
+
+    my $direct = $self->_expression_class(
+        $arg->{text}, $arg->{nested_calls}, $call->{package});
+    return [$direct] if defined $direct;
+
+    my (%seen, @classes);
+    for my $ref (@{ $self->{owner_refs}{ 'arg:' . $arg->{id} } || [] }) {
+        for my $class (@{ $self->_var_classes($ref->{var}, $call->{sub},
+                $call->{line}, $depth) }) {
+            push @classes, $class unless $seen{$class}++;
+        }
+    }
+    return \@classes;
+}
+
+# Call sites of a subroutine in source order: file path, line, column, id.
+# Parameter classes take their classes in this order.
+sub _ordered_call_sites {
+    my ($self, $sub) = @_;
+    my @cids = @{ $self->{call_sites}{$sub} || [] };
+    return @cids if @cids < 2;
+    my %seen;
+    @cids = grep { !$seen{$_}++ } @cids;
+    return sort {
+        my $a_row = $self->{calls}{$a};
+        my $b_row = $self->{calls}{$b};
+        ($self->{file_path}{ $a_row->{file} } // '')
+            cmp ($self->{file_path}{ $b_row->{file} } // '')
+            || ($a_row->{line} // 0) <=> ($b_row->{line} // 0)
+            || ($a_row->{col} // 0) <=> ($b_row->{col} // 0)
+            || $a <=> $b
+    } @cids;
+}
+
+# Resolve call targets until they settle.  Every round recomputes the target
+# each call should have from the class information available now, so a method
+# call first resolved by the package or name fallback is retargeted once the
+# caller-supplied class names its own method.  Calls are visited in id order,
+# and a parameter's classes in call-site order, so the result does not depend
+# on hash iteration order.
 sub _resolve_calls {
     my ($self) = @_;
-    for my $cid (keys %{ $self->{calls} }) {
-        my $call = $self->{calls}{$cid};
-        my $sub = $self->_resolve_sub($call);
-        next unless defined $sub;
-        $call->{target} = $sub;
-        push @{ $self->{call_sites}{$sub} }, $cid;
+    my @cids = sort { $a <=> $b } keys %{ $self->{calls} };
+
+    for my $round (1 .. $MAX_HOPS * 2) {
+        $self->{class_memo} = {};
+        $self->{class_param_memo} = {};
+        my $changed = 0;
+        for my $cid (@cids) {
+            my $call = $self->{calls}{$cid};
+            my $want = $self->_resolve_sub($call);
+            my $have = $call->{target};
+            next if defined $want && defined $have && $want == $have;
+            next if !defined $want && !defined $have;
+            if (defined $have) {
+                my $sites = $self->{call_sites}{$have} || [];
+                @$sites = grep { $_ != $cid } @$sites;
+                delete $call->{target};
+            }
+            if (defined $want) {
+                $call->{target} = $want;
+                push @{ $self->{call_sites}{$want} }, $cid;
+            }
+            $changed++;
+        }
+        last if !$changed;
     }
     return 1;
 }
@@ -395,13 +528,15 @@ sub _resolve_sub {
     my $name = $call->{name};
     return undef unless defined $name && length $name;
 
-    # `$obj->method` where $obj was built as `Class->new` or `bless ..., Class`.
-    # This comes before the builtin check: a method may share a name with a
-    # builtin (write, select, open) and still be the class's own sub.
+    # `$obj->method` where $obj was built as `Class->new` or `bless ..., Class`,
+    # in this file or in the caller that passed the object in.  This comes
+    # before the builtin check: a method may share a name with a builtin
+    # (write, select, open) and still be the class's own sub.
     if ($call->{is_method} && defined $call->{invocant}) {
         my $vid = $self->{var_by_node}{ $call->{invocant} };
-        my $class = defined $vid ? $self->_class_of($vid, $call) : undef;
-        if (defined $class) {
+        for my $class (defined $vid
+            ? @{ $self->_var_classes($vid, $call->{sub}, $call->{line}, 0) }
+            : ()) {
             my $q = $class . '::' . $name;
             return $self->{sub_by_qname}{$q} if exists $self->{sub_by_qname}{$q};
         }
@@ -436,6 +571,12 @@ sub _resolve_sub {
         return $here[0] if @here == 1;
     }
 
+    # A method call is not resolved by the name of a lone sub elsewhere in the
+    # project: without a class, a package or a namespace on the call, a sub
+    # that merely shares the name is not its target.  `$obj->save` is not
+    # Some::Other::save, however few subs are called save.
+    return undef if $call->{is_method};
+
     my $list = $self->{sub_by_name}{$name};
     return $list->[0] if $list && @$list == 1;
     return undef;
@@ -449,7 +590,7 @@ sub _resolve_sub {
 sub _var_tainted {
     my ($self, $vid, $sub, $line, $depth) = @_;
     $line = 0 unless defined $line;
-    return (0) if $depth > $MAX_DEPTH;
+    return (0) if $depth > $MAX_HOPS;
 
     # A validation guard earlier in the file makes the variable safe.
     if (my $guards = $self->{guarded}{$vid}) {
@@ -477,7 +618,7 @@ sub _var_tainted {
         my ($latest) = sort {
             ($b->{line} // 0) <=> ($a->{line} // 0) || $b->{id} <=> $a->{id}
         } @same;
-        my @res = $self->_owner('assignment', $latest->{id}, $depth + 1);
+        my @res = $self->_owner('assignment', $latest->{id}, $depth);
         $self->{vmemo}{$key} = \@res;
         return @res;
     }
@@ -498,7 +639,7 @@ sub _var_tainted {
     for my $a (sort {
         ($b->{line} // 0) <=> ($a->{line} // 0) || $b->{id} <=> $a->{id}
     } @pool) {
-        my @res = $self->_owner('assignment', $a->{id}, $depth + 1);
+        my @res = $self->_owner('assignment', $a->{id}, $depth);
         if ($res[0]) {
             $self->{vmemo}{$key} = \@res;
             return @res;
@@ -512,7 +653,7 @@ sub _var_tainted {
 # Is parameter $pos of $sub bound to tainted data at any call site?
 sub _param_tainted {
     my ($self, $sub, $pos, $depth) = @_;
-    return (0) if $depth > $MAX_DEPTH;
+    return (0) if $depth > $MAX_HOPS;
 
     my $is_method = $self->{subs}{$sub}{is_method} ? 1 : 0;
     return (0) if $is_method && $pos == 0;    # $self is not user input
@@ -527,7 +668,7 @@ sub _param_tainted {
     for my $cid (@{ $self->{call_sites}{$sub} || [] }) {
         my $call = $self->{calls}{$cid};
         my $arg = $call->{args}{$arg_pos} or next;
-        my @res = $self->_owner('arg', $arg->{id}, $depth + 1);
+        my @res = $self->_owner('arg', $arg->{id}, $depth);
         if ($res[0]) {
             $res[2] //= $self->{param_name}{ $sub . ':' . $pos };
             my @path = @{ $res[3] || [] };
@@ -547,7 +688,7 @@ sub _param_tainted {
 # Evaluate one expression region: assignment RHS, call argument or return.
 sub _owner {
     my ($self, $kind, $id, $depth) = @_;
-    return (0) if $depth > $MAX_DEPTH;
+    return (0) if $depth > $MAX_HOPS;
 
     my $key = "$kind:$id";
     return @{ $self->{memo}{$key} } if exists $self->{memo}{$key};
@@ -579,10 +720,23 @@ sub _owner {
     $line = $self->{db}->node_line($owner->{node}) unless defined $line;
     $line = 0 unless defined $line;
 
+    # A method call's result does not inherit its receiver: `$obj->label` reads
+    # the object's own data, so user input that reached $obj does not by itself
+    # reach what the call returns.  Real flows into a result come from the
+    # call's arguments (pass-through) or from the callee's return statements.
+    my %invocant;
+    for my $cid (split /,/, ($owner->{nested_calls} // '')) {
+        next unless length $cid;
+        my $call = $self->{calls}{$cid} or next;
+        $invocant{ $call->{invocant} } = 1
+            if $call->{is_method} && defined $call->{invocant};
+    }
+
     for my $ref (@{ $self->{owner_refs}{$key} || [] }) {
+        next if defined $ref->{node} && $invocant{ $ref->{node} };
         my $vid = $ref->{var};
         my ($tainted, $witness, $via, $path) =
-            $self->_var_tainted($vid, $owner->{sub}, $line, $depth + 1);
+            $self->_var_tainted($vid, $owner->{sub}, $line, $depth);
         next unless $tainted;
 
         my @path = @{ $path || [] };
@@ -600,7 +754,7 @@ sub _owner {
 
     for my $cid (split /,/, ($owner->{nested_calls} // '')) {
         next unless length $cid;
-        my ($tainted, $witness, $via, $path) = $self->_call_tainted($cid, $depth + 1);
+        my ($tainted, $witness, $via, $path) = $self->_call_tainted($cid, $depth);
         if ($tainted) {
             my @path = @{ $path || [] };
             $self->_append_owner(\@path, $kind, $owner);
@@ -616,7 +770,7 @@ sub _owner {
 # Does a call return tainted data?
 sub _call_tainted {
     my ($self, $cid, $depth) = @_;
-    return (0) if $depth > $MAX_DEPTH;
+    return (0) if $depth > $MAX_HOPS;
 
     my $key = "call:$cid";
     return @{ $self->{memo}{$key} } if exists $self->{memo}{$key};
@@ -654,7 +808,7 @@ sub _call_tainted {
 
     # Otherwise the call passes its arguments through.
     for my $pos (sort { $a <=> $b } keys %{ $call->{args} }) {
-        my @res = $self->_owner('arg', $call->{args}{$pos}{id}, $depth + 1);
+        my @res = $self->_owner('arg', $call->{args}{$pos}{id}, $depth);
         if ($res[0]) {
             my @path = @{ $res[3] || [] };
             my $name = defined $call->{name} ? $call->{name} : 'a call';

@@ -55,6 +55,16 @@ our @TABLES = (
         node    INTEGER
     )},
 
+    q{CREATE TABLE imports (
+        id      INTEGER PRIMARY KEY,
+        file    INTEGER,
+        package TEXT,
+        line    INTEGER,
+        module  TEXT,
+        name    TEXT,
+        node    INTEGER
+    )},
+
     q{CREATE TABLE subs (
         id         INTEGER PRIMARY KEY,
         name       TEXT,
@@ -295,6 +305,7 @@ our @INDEXES = (
     'CREATE INDEX idx_returns_sub ON returns(sub)',
     'CREATE INDEX idx_sanitized_var ON sanitized_vars(var)',
     'CREATE INDEX idx_sinks_call ON taint_sinks(call)',
+    'CREATE INDEX idx_imports_file ON imports(file)',
 );
 
 # ---------------------------------------------------------------------------
@@ -380,6 +391,11 @@ our @VIEWS = (
       SELECT p.id, p.node AS entity, p.name, f.path AS file, p.line, p.node
       FROM packages p LEFT JOIN files f ON f.id = p.file},
 
+    q{CREATE VIEW Import AS
+      SELECT i.id, NULL AS entity, i.module, i.name, i.package,
+             f.path AS file, i.line, i.node
+      FROM imports i LEFT JOIN files f ON f.id = i.file},
+
     q{CREATE VIEW Include AS
       SELECT i.id, i.node AS entity, i.type, i.module, i.version,
              f.path AS file, i.line, i.node
@@ -458,6 +474,7 @@ our %NODE_COLUMNS = (
     Param       => { node => 1 },
     PackageDecl => { node => 1 },
     Include     => { node => 1 },
+    Import      => { node => 1 },
     Return      => { node => 1, expr => 1 },
     Literal     => { node => 1 },
     TaintSource => { node => 1 },
@@ -481,6 +498,7 @@ our %RELATION_DOC = (
     Param         => 'Parameters of a subroutine, in declaration order.',
     PackageDecl   => 'package statements.',
     Include       => 'use, require and no statements.',
+    Import        => 'Names imported from a module by a use statement into the current package.',
     Return        => 'return statements and the expression they return.',
     Literal       => 'Numeric, string and regex literals.',
     TaintSource   => 'Nodes where untrusted input enters the program.',

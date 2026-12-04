@@ -1,0 +1,193 @@
+#!/usr/bin/env perl
+# Feed the seed corpus and deterministic mutations to the extractor, one child
+# process per case, so a hang is killed and reported instead of stalling CI.
+use strict;
+use warnings;
+
+use Errno qw(EINTR);
+use File::Basename qw(basename);
+use File::Spec;
+use File::Temp ();
+use FindBin ();
+use Getopt::Long qw(GetOptions);
+
+my %opt = (timeout => 5, iterations => 50, seed => 1234);
+GetOptions(\%opt, 'timeout=i', 'iterations=i', 'seed=i', 'corpus=s',
+    'verbose', 'help') or exit 2;
+
+if ($opt{help}) {
+    print <<'USAGE';
+Usage: tools/fuzz-extractor [options]
+
+  --iterations N   mutations to add to the seed corpus (default 50)
+  --seed N         RNG seed for the mutations (default 1234)
+  --timeout N      seconds allowed per snippet (default 5)
+  --corpus DIR     seed directory (default t/fuzz/seeds)
+  --verbose        print every case
+USAGE
+    exit 0;
+}
+
+die "fuzz-extractor: --timeout must be at least 1\n" if $opt{timeout} < 1;
+die "fuzz-extractor: --iterations must not be negative\n" if $opt{iterations} < 0;
+
+my $root = File::Spec->rel2abs(
+    File::Spec->catdir($FindBin::RealBin, File::Spec->updir));
+my $corpus = $opt{corpus} // File::Spec->catdir($root, 't', 'fuzz', 'seeds');
+die "fuzz-extractor: no such corpus directory: $corpus\n" unless -d $corpus;
+
+opendir my $dh, $corpus or die "fuzz-extractor: $corpus: $!\n";
+my @seed_files = sort grep { /\.pl$/ } readdir $dh;
+closedir $dh;
+die "fuzz-extractor: no .pl seeds in $corpus\n" unless @seed_files;
+
+my @cases;
+for my $file (@seed_files) {
+    my $path = File::Spec->catfile($corpus, $file);
+    push @cases, { name => $file, text => _slurp($path) };
+}
+
+my @fragments = ('$#', '$#$x', '$#{', '@{', 'qq{', 'q{', '"', "'", '\\',
+    '::', '->', '=~', '(', ')', '{', '}', ';', '...', "\n");
+
+srand($opt{seed});
+for my $i (1 .. $opt{iterations}) {
+    my $base = $cases[ int(rand(@cases)) ];
+    my $text = $base->{text};
+    $text = _mutate($text) for 1 .. (rand() < 0.25 ? 2 : 1);
+    push @cases, { name => sprintf('%s#%d', $base->{name}, $i), text => $text };
+}
+
+my $tmp = File::Temp->newdir(CLEANUP => 1);
+my $src = File::Spec->catdir("$tmp", 'src');
+mkdir $src or die "fuzz-extractor: $src: $!\n";
+my $db     = File::Spec->catdir("$tmp", 'db');
+my $source = File::Spec->catfile($src, 'case.pl');
+my $log    = File::Spec->catfile("$tmp", 'log');
+
+my $failures = 0;
+for my $case (@cases) {
+    _spew($source, $case->{text});
+    my ($status, $timed_out) = _run_case($root, $src, $db, $log);
+
+    if ($timed_out) {
+        $failures++;
+        print STDERR "TIMEOUT (${opt{timeout}}s): $case->{name}\n";
+        _show_log($log);
+        next;
+    }
+    if ($status != 0) {
+        $failures++;
+        print STDERR "FAILED (exit $status): $case->{name}\n";
+        _show_log($log);
+        next;
+    }
+    print "ok: $case->{name}\n" if $opt{verbose};
+}
+
+printf "%d case(s), %d failure(s), timeout %ds, seed %d\n",
+    scalar @cases, $failures, $opt{timeout}, $opt{seed};
+exit($failures ? 1 : 0);
+
+# ---------------------------------------------------------------------------
+
+sub _run_case {
+    my ($root, $src, $db, $log) = @_;
+
+    my $pid = fork;
+    die "fuzz-extractor: fork: $!\n" unless defined $pid;
+    if (!$pid) {
+        open STDOUT, '>', $log or exit 125;
+        open STDERR, '>&', \*STDOUT or exit 125;
+        chdir $root or exit 125;
+        exec($^X,
+            '-I' . File::Spec->catdir($root, 'lib'),
+            File::Spec->catfile($root, 'bin', 'codeql4perl'),
+            'database', 'create', $db,
+            '--source-root', $src, '--overwrite', '--quiet');
+        exit 125;
+    }
+
+    my ($status, $timed_out);
+    eval {
+        local $SIG{ALRM} = sub { die "timeout\n" };
+        alarm $opt{timeout};
+        while (1) {
+            my $got = waitpid($pid, 0);
+            if ($got == $pid) { $status = $?; last }
+            next if $got == -1 && $! == EINTR;
+            last;
+        }
+        alarm 0;
+        1;
+    } or do { $timed_out = 1 };
+    alarm 0;
+
+    if ($timed_out) {
+        kill 'TERM', $pid;
+        select undef, undef, undef, 0.2;
+        kill 'KILL', $pid;
+        waitpid($pid, 0);
+        return (0, 1);
+    }
+    return (defined $status ? ($status >> 8) : 126, 0);
+}
+
+sub _mutate {
+    my ($text) = @_;
+    my $length = length $text;
+    return $text if $length < 2;
+
+    my $op = int(rand(6));
+    if ($op == 0) {
+        substr($text, int(rand($length)), 1 + int(rand(8)), '');
+    }
+    elsif ($op == 1) {
+        my $at    = int(rand($length));
+        my $chunk = substr($text, $at, 1 + int(rand(20)));
+        substr($text, int(rand($length)), 0, $chunk);
+    }
+    elsif ($op == 2) {
+        substr($text, int(rand($length + 1)), 0,
+            $fragments[int(rand(@fragments))]);
+    }
+    elsif ($op == 3) {
+        substr($text, int(rand($length)), 1, chr(32 + int(rand(95))));
+    }
+    elsif ($op == 4) {
+        $text = substr($text, 0, int(rand($length)));
+    }
+    else {
+        my $at = int(rand($length));
+        substr($text, $at, 0, substr($text, $at, 1));
+    }
+    return $text;
+}
+
+sub _show_log {
+    my ($log) = @_;
+    open my $fh, '<', $log or return;
+    my @lines = grep { /\S/ } <$fh>;
+    close $fh;
+    print STDERR "  $_" for @lines[0 .. ($#lines < 4 ? $#lines : 4)];
+    return;
+}
+
+sub _slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "fuzz-extractor: $path: $!\n";
+    binmode $fh;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text // '';
+}
+
+sub _spew {
+    my ($path, $text) = @_;
+    open my $fh, '>', $path or die "fuzz-extractor: $path: $!\n";
+    binmode $fh;
+    print {$fh} $text;
+    close $fh;
+    return;
+}

@@ -214,10 +214,24 @@ sub _load {
 
     $self->{calls} = {};
     for my $row (@{ $db->select_all(
-        'SELECT id, name, node, sub, package, is_method, is_builtin, nargs,
-                assignment, variable
+        'SELECT id, name, node, sub, file, package, is_method, is_builtin,
+                nargs, assignment, variable
          FROM calls') }) {
         $self->{calls}{ $row->{id} } = { %$row, args => {} };
+    }
+
+    # `package Foo; use Left qw(run)` makes an unqualified run() in package
+    # Foo Left::run; another package in the same file importing run() from a
+    # different module is a different name.
+    for my $row (@{ $db->select_all(
+        'SELECT file, package, module, name FROM imports') }) {
+        next unless defined $row->{file};
+        next unless defined $row->{name} && length $row->{name};
+        next unless defined $row->{module} && length $row->{module};
+        my $package = defined $row->{package} && length $row->{package}
+            ? $row->{package} : 'main';
+        $self->{imports_by_file}{ $row->{file} }{ $package }{ $row->{name} } =
+            $row->{module} . '::' . $row->{name};
     }
 
     for my $row (@{ $db->select_all(
@@ -321,6 +335,25 @@ sub _resolve_sub {
         my $q = $call->{package} . '::' . $name;
         return $self->{sub_by_qname}{$q} if exists $self->{sub_by_qname}{$q};
     }
+
+    my $file = $call->{file};
+    if (!$call->{is_method} && defined $file) {
+        # A name imported by `use Module qw(name)` into this package is that
+        # module's sub, even when another module defines the same name.
+        my $package = $call->{package} // 'main';
+        my $imported = $self->{imports_by_file}{$file}
+            && $self->{imports_by_file}{$file}{$package}
+            ? $self->{imports_by_file}{$file}{$package}{$name} : undef;
+        return $self->{sub_by_qname}{$imported}
+            if defined $imported && exists $self->{sub_by_qname}{$imported};
+
+        # Otherwise prefer the only definition in the calling file.
+        my @here = grep {
+            defined $self->{subs}{$_}{file} && $self->{subs}{$_}{file} == $file
+        } @{ $self->{sub_by_name}{$name} || [] };
+        return $here[0] if @here == 1;
+    }
+
     my $list = $self->{sub_by_name}{$name};
     return $list->[0] if $list && @$list == 1;
     return undef;

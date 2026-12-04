@@ -201,7 +201,8 @@ codeql4perl database create <db> --source-root <dir> [--include RE] [--exclude R
 codeql4perl database analyze <db> [--format text|csv|json|sarif] [-o FILE]
                             [--query <id|path>]... [--search-path <dir>]...
                             [--min-severity error|warning|note]
-                            [--list-queries] [--fail-on-findings]
+                            [--baseline <previous.sarif>] [--list-queries]
+                            [--fail-on-findings]
 codeql4perl query run <query.ql> --database <db> [--format ...] [-o FILE]
 codeql4perl query list [--search-path <dir>]...
 codeql4perl database print-schema <db>
@@ -211,6 +212,13 @@ codeql4perl version
 
 Exit codes: `0` success, `1` error (or findings with `--fail-on-findings`),
 `2` unknown command.
+
+`--baseline previous.sarif` reports only findings whose fingerprint is absent
+from that earlier SARIF log, so a pull request job can show just the new
+results. A fingerprint is derived from the query id, file, message and the
+occurrence of that message, never from line or column numbers, so edits above
+a finding do not make it new. It works with every output format, and
+`--fail-on-findings` then means "new findings only".
 
 ## What it finds
 
@@ -340,6 +348,12 @@ A work-list dataflow over the extracted facts:
   construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
   arguments through.
+* **Cross-file calls**: a call to a name imported with `use Module qw(name)`
+  resolves to that module's subroutine, even when another module in the tree
+  defines the same name, and `Module::sub(...)` resolves to the
+  package-qualified subroutine. Taint therefore flows through helpers in
+  other files of the same database, and a finding is reported at the sink
+  inside the helper.
 
 Interprocedural flow is handled by binding call-site arguments to callee
 parameters and callee `return` statements back to callers, iterated to a fixed
@@ -454,6 +468,7 @@ query that does not select a location, a source and a sink.
 | `Param` | `sub`, `name`, `position`, `line`, `node` |
 | `PackageDecl` | `name`, `file`, `line`, `node` |
 | `Include` | `type`, `module`, `version`, `file`, `line`, `node` |
+| `Import` | `module`, `name`, `package`, `file`, `line`, `node` |
 | `Return` | `sub`, `expr`, `file`, `line`, `node` |
 | `Literal` | `kind`, `value`, `file`, `line`, `node` |
 | `TaintSource` | `node`, `kind`, `description`, `var`, `file`, `line` |
@@ -517,6 +532,12 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   separated by the full symbol table.
 * **No context sensitivity.** Call-site binding is context-insensitive, so a
   subroutine called once with tainted data is treated as tainted everywhere.
+* **Cross-file calls need an explicit name.** Only `use Module qw(name)`
+  imports and package-qualified `Module::sub(...)` calls resolve to another
+  file; an import belongs to the package that made it, so two packages in one
+  file may import a same-named helper from different modules. A module's
+  default `@EXPORT` list is not consulted, and methods are not dispatched by
+  class.
 * **Dynamic Perl is out of reach.** Symbolic references, `eval` of computed
   code, tied variables, `AUTOLOAD`, and values passing through a database or
   serialised file are not followed. Reading a file (`<$fh>`, `read_file`) is
@@ -534,7 +555,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-273 assertions across fifteen files: the interpolation scanner, the extractor's
+296 assertions across nineteen files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -548,7 +569,10 @@ the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
 package line, subroutine references such as `&Foo::bar` not being recorded as
 variables, inline `codeql4perl-ignore` comments removing only the named
-query's sinks, and the CLI end to end.
+query's sinks, imported and package-qualified calls reaching sinks in another
+module, per-package import resolution when one file has two packages, SARIF
+baselines matching findings whose lines moved (including two identical
+findings, with their code flows staying aligned), and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
 extracts 5,554 lines of Perl in about 3 seconds, most of it PPI parsing. It
@@ -556,6 +580,21 @@ reports two path-traversal findings, both expected rather than bugs: the `-o`
 output path passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:402`) and a query
 file name taken from `@argv` (`CodeQL4Perl/QL.pm:195`) are user-named files
 that the tool deliberately opens.
+
+### Fuzzing
+
+```sh
+tools/fuzz-extractor --iterations 200
+```
+
+The harness reads the checked-in seeds in `t/fuzz/seeds/`, adds deterministic
+mutations (`--seed`, `--iterations`) and runs each snippet through the
+extractor in a child process with a per-case timeout (`--timeout`, default 5
+seconds). A hang is killed and reported as a timeout, as is any non-zero exit,
+and the script exits 1 if either happens. The seeds include the old `$#`
+shape that used to loop forever, so that class of regression fails in seconds.
+`t/17-fuzz.t` runs the whole seed corpus and a dozen mutations as part of the
+normal suite.
 
 ## Layout
 
@@ -572,5 +611,6 @@ lib/CodeQL4Perl/Engine.pm    query evaluation and location resolution
 lib/CodeQL4Perl/Output.pm    text, CSV, JSON and SARIF output
 lib/CodeQL4Perl/CLI.pm       commands
 ql/perl/security/            the security query pack (qlpack.yml + 11 queries)
-t/                           tests, fixtures and an example query
+t/                           tests, fixtures, fuzz seeds and an example query
+tools/fuzz-extractor         fuzz/regression harness for the extractor
 ```

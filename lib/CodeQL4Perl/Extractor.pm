@@ -402,7 +402,59 @@ sub _visit_include {
         my @els = grep { !$_->isa('PPI::Statement') } $stmt->schildren;
         $self->_region(\@els, $node, $ctx);
     }
+
+    # `use Left qw(run)` imports Left::run into this package: record the names so
+    # a call to an unqualified run() can be resolved to the other module.
+    if ($type eq 'use' && defined $module && length $module && $module ne 'lib') {
+        for my $name ($self->_import_names($stmt)) {
+            $self->{db}->insert('imports', {
+                file    => $self->{file_id},
+                package => $self->{pkg},
+                line    => $line,
+                module  => $module,
+                name    => $name,
+                node    => $node,
+            });
+        }
+    }
     return 1;
+}
+
+# Names taken from a use statement's import list: qw(...) words and quoted
+# identifiers. Tags (':all') and version numbers are ignored.
+sub _import_names {
+    my ($self, $stmt) = @_;
+    my @names;
+
+    for my $el ($stmt->schildren) {
+        if ($el->isa('PPI::Token::QuoteLike::Words')) {
+            my @words = eval { $el->literal };
+            push @names, grep { /^[A-Za-z_]\w*$/ } @words;
+        }
+        elsif ($el->isa('PPI::Token::Quote')) {
+            my $word = eval { $el->string };
+            push @names, $word if defined $word && $word =~ /^[A-Za-z_]\w*$/;
+        }
+        elsif ($el->isa('PPI::Node')) {
+            push @names, $self->_quoted_import_names($el);
+        }
+    }
+    return @names;
+}
+
+sub _quoted_import_names {
+    my ($self, $node) = @_;
+    my @names;
+    for my $el ($node->schildren) {
+        if ($el->isa('PPI::Token::Quote')) {
+            my $word = eval { $el->string };
+            push @names, $word if defined $word && $word =~ /^[A-Za-z_]\w*$/;
+        }
+        elsif ($el->isa('PPI::Node')) {
+            push @names, $self->_quoted_import_names($el);
+        }
+    }
+    return @names;
 }
 
 # my/our/local/state declarations, with or without an initialiser.

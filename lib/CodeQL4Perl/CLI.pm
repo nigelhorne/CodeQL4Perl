@@ -14,6 +14,7 @@ use warnings;
 
 use Getopt::Long qw(GetOptionsFromArray);
 use File::Find ();
+use JSON::PP ();
 use File::Spec;
 use File::Temp ();
 
@@ -98,6 +99,7 @@ database analyze options:
       --search-path <dir>   Additional directory of .ql queries (repeatable)
       --list-queries        List the queries that would run
       --min-severity <sev>  Only report results at or above this severity
+      --baseline <file>     Only report findings absent from an earlier SARIF log
       --fail-on-findings    Exit with status 1 when results are found
 
 query run options:
@@ -210,7 +212,7 @@ sub cmd_analyze {
     GetOptionsFromArray(\@argv, \%opt,
         'database|d=s', 'format=s', 'output|o=s', 'query=s@',
         'search-path=s@', 'list-queries', 'min-severity=s',
-        'fail-on-findings', 'no-taint', 'help')
+        'baseline=s', 'fail-on-findings', 'no-taint', 'help')
         or return 2;
 
     return $class->cmd_help if $opt{help};
@@ -384,7 +386,12 @@ sub _analyze {
         ];
     }
 
-    my $text = CodeQL4Perl::Output->format($format, $results);
+    my $baseline = defined $opt->{baseline}
+        ? $class->_load_baseline($opt->{baseline})
+        : undef;
+
+    my $text = CodeQL4Perl::Output->format($format, $results,
+        baseline => $baseline);
     $class->_emit($text, $opt->{output});
 
     my $found = 0;
@@ -394,6 +401,34 @@ sub _analyze {
         unless $opt->{output};
 
     return ($opt->{'fail-on-findings'} && $found) ? 1 : 0;
+}
+
+# The fingerprints CodeQL4Perl wrote into an earlier SARIF log.
+sub _load_baseline {
+    my ($class, $path) = @_;
+
+    open my $fh, '<', $path
+        or die "cannot read baseline '$path': $!\n";
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+
+    my $data = eval { JSON::PP->new->utf8->decode($text) };
+    die "cannot parse baseline '$path': " . ($@ || 'not a SARIF log') . "\n"
+        unless ref $data eq 'HASH' && ref $data->{runs} eq 'ARRAY';
+
+    my %fingerprints;
+    for my $run (@{ $data->{runs} }) {
+        next unless ref $run eq 'HASH';
+        for my $result (@{ $run->{results} || [] }) {
+            next unless ref $result eq 'HASH';
+            my $partial = $result->{partialFingerprints};
+            next unless ref $partial eq 'HASH';
+            my $fingerprint = $partial->{'codeql4perl/v1'};
+            $fingerprints{$fingerprint} = 1 if defined $fingerprint;
+        }
+    }
+    return \%fingerprints;
 }
 
 sub _emit {

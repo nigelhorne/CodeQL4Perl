@@ -23,6 +23,7 @@ our %SARIF_LEVEL = (
 sub format {
     my ($class, $format, $results, %opt) = @_;
     $format = 'text' unless defined $format;
+    $class->apply_baseline($results, $opt{baseline}) if $opt{baseline};
     return $class->text($results, %opt)   if $format eq 'text';
     return $class->csv($results, %opt)    if $format eq 'csv';
     return $class->json($results, %opt)   if $format eq 'json';
@@ -80,6 +81,59 @@ sub location_for {
         return $cell if _is_node($cell);
     }
     return undef;
+}
+
+# A fingerprint identifies a result across runs. It is built from the query
+# id, file, message and the occurrence of that triple, never from a line or
+# column, so edits above a finding do not make it look new. Occurrence keeps
+# two otherwise identical findings distinct. The fingerprints stay parallel to
+# the rows and are computed over the whole result set before baseline
+# filtering, so removing one row cannot renumber the others.
+sub attach_fingerprints {
+    my ($class, $results) = @_;
+    my %seen;
+
+    for my $result (@$results) {
+        next if defined $result->{fingerprints};
+        my $id = $result->{meta}{id} // '';
+        my @fingerprints;
+        for my $row (@{ $result->{rows} || [] }) {
+            my $loc = location_for($row);
+            my $key = join("\0", $id,
+                $loc ? ($loc->{file} // '') : '',
+                message_for($row));
+            push @fingerprints, md5_hex($key . "\0" . $seen{$key}++);
+        }
+        $result->{fingerprints} = \@fingerprints;
+    }
+    return;
+}
+
+# Drop the rows whose fingerprint is already present in the baseline, keeping
+# the parallel dataflow paths aligned with the surviving rows.
+sub apply_baseline {
+    my ($class, $results, $baseline) = @_;
+    $class->attach_fingerprints($results);
+
+    for my $result (@$results) {
+        my $rows         = $result->{rows} || [];
+        my $fingerprints = $result->{fingerprints} || [];
+        my $paths        = $result->{paths};
+        my (@rows_kept, @fingerprints_kept, @paths_kept);
+
+        for my $i (0 .. $#$rows) {
+            my $fingerprint = $fingerprints->[$i];
+            next if defined $fingerprint && $baseline->{$fingerprint};
+            push @rows_kept, $rows->[$i];
+            push @fingerprints_kept, $fingerprint;
+            push @paths_kept, $paths->[$i] if $paths && defined $paths->[$i];
+        }
+
+        $result->{rows}         = \@rows_kept;
+        $result->{fingerprints} = \@fingerprints_kept;
+        $result->{paths}        = \@paths_kept if $paths;
+    }
+    return;
 }
 
 sub _cell_json {
@@ -236,6 +290,7 @@ sub json {
 
 sub sarif {
     my ($class, $results, %opt) = @_;
+    $class->attach_fingerprints($results);
 
     my @runs;
     for my $result (@$results) {
@@ -311,12 +366,7 @@ sub sarif {
                 }];
             }
             $entry{partialFingerprints} = {
-                'codeql4perl/v1' => md5_hex(join("\0",
-                    $meta->{id},
-                    $loc ? $loc->{file} : '',
-                    $loc ? $loc->{line} : 0,
-                    $message,
-                )),
+                'codeql4perl/v1' => $result->{fingerprints}[$index],
             };
             push @sarif_results, \%entry;
         }

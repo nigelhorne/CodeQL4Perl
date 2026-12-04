@@ -1,0 +1,449 @@
+package CodeQL4Perl::Database;
+
+# Creation, writing and reading of a CodeQL4Perl database.
+#
+# A database is a directory laid out like a CodeQL database:
+#
+#   <db>/codeql-database.yml
+#   <db>/db-perl/perl.db        <- the SQLite fact store
+#   <db>/src/...                <- optional copy of the source
+#   <db>/log/                   <- extractor log
+#
+# The facts themselves are ordinary relational tables (see
+# CodeQL4Perl::Schema); queries are compiled to SQL and evaluated by SQLite.
+
+use strict;
+use warnings;
+
+use DBI;
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Spec;
+use Cwd qw(abs_path);
+
+use CodeQL4Perl::Schema;
+
+our $VERSION = '1.0.0';
+
+our $DB_SUBDIR   = 'db-perl';
+our $DB_FILENAME = 'perl.db';
+
+sub db_file {
+    my ($class, $dir) = @_;
+    return File::Spec->catfile($dir, $DB_SUBDIR, $DB_FILENAME);
+}
+
+sub metadata_file {
+    my ($class, $dir) = @_;
+    return File::Spec->catfile($dir, 'codeql-database.yml');
+}
+
+# ---------------------------------------------------------------------------
+# Creation
+# ---------------------------------------------------------------------------
+
+sub create {
+    my ($class, $dir, %opt) = @_;
+
+    my $abs = File::Spec->rel2abs($dir);
+    if (-d $abs && !$opt{overwrite}) {
+        die "database directory already exists: $dir (use --overwrite to replace it)\n";
+    }
+    if (-d $abs && $opt{overwrite}) {
+        require File::Path;
+        File::Path::remove_tree($abs);
+    }
+
+    make_path(File::Spec->catdir($abs, $DB_SUBDIR));
+    make_path(File::Spec->catdir($abs, 'log'));
+
+    my $file = $class->db_file($abs);
+    unlink $file if -e $file;
+
+    my $dbh = DBI->connect("dbi:SQLite:dbname=$file", '', '', {
+        RaiseError        => 1,
+        PrintError        => 0,
+        AutoCommit        => 1,
+        sqlite_see_if_its_a_number => 1,
+    }) or die "cannot create database $file: " . DBI->errstr . "\n";
+
+    $dbh->do('PRAGMA journal_mode = MEMORY');
+    $dbh->do('PRAGMA synchronous = OFF');
+    $dbh->do('PRAGMA foreign_keys = OFF');
+
+    my $self = bless {
+        dir      => $abs,
+        dbh      => $dbh,
+        file     => $file,
+        stmt     => {},
+        file_ids => {},
+        var_ids  => {},
+        packages => [],
+    }, $class;
+
+    $self->_create_schema;
+    $self->_write_metadata(%opt);
+    $self->_register_functions;
+    return $self;
+}
+
+sub _create_schema {
+    my ($self) = @_;
+    my $dbh = $self->{dbh};
+    $dbh->begin_work;
+    for my $ddl (@CodeQL4Perl::Schema::TABLES, @CodeQL4Perl::Schema::INDEXES,
+                 @CodeQL4Perl::Schema::VIEWS) {
+        $dbh->do($ddl);
+    }
+    $dbh->commit;
+    return 1;
+}
+
+sub _write_metadata {
+    my ($self, %opt) = @_;
+    my $version = $CodeQL4Perl::VERSION || $VERSION;
+    my $now = _now();
+    my @lines;
+    push @lines, '---';
+    push @lines, 'primaryLanguage: perl';
+    push @lines, 'language: perl';
+    push @lines, "schemaVersion: 1.0";
+    push @lines, "creationMetadata:";
+    push @lines, "  extractor: codeql4perl/$version";
+    push @lines, "  extractorVersion: $version";
+    push @lines, "  createdAt: $now";
+    push @lines, "  sourceRoot: " . _yaml_scalar($opt{source_root} // '.');
+    push @lines, "  fileCount: 0";
+    push @lines, "  linesOfCode: 0";
+    push @lines, "databasePath: $DB_SUBDIR/$DB_FILENAME";
+    push @lines, "cliVersion: $version";
+    push @lines, '';
+    _write_file($self->metadata_file($self->{dir}), join("\n", @lines));
+    return 1;
+}
+
+sub update_metadata {
+    my ($self) = @_;
+    my $file = $self->metadata_file($self->{dir});
+    my $text = eval { _slurp($file) };
+    return 1 unless defined $text;
+    my $files = $self->{file_count} // 0;
+    my $loc   = $self->{loc} // 0;
+    $text =~ s/fileCount: \d+/fileCount: $files/;
+    $text =~ s/linesOfCode: \d+/linesOfCode: $loc/;
+    _write_file($file, $text);
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Opening an existing database
+# ---------------------------------------------------------------------------
+
+sub open {
+    my ($class, $dir, %opt) = @_;
+
+    my $abs = File::Spec->rel2abs($dir);
+    die "no such database: $dir\n" unless -d $abs;
+    my $file = $class->db_file($abs);
+    die "no CodeQL4Perl database at $dir (missing $DB_SUBDIR/$DB_FILENAME)\n"
+        unless -e $file;
+
+    my $dbh = DBI->connect("dbi:SQLite:dbname=$file", '', '', {
+        RaiseError        => 1,
+        PrintError        => 0,
+        AutoCommit        => 1,
+        sqlite_see_if_its_a_number => 1,
+        ReadOnly          => $opt{writable} ? 0 : 1,
+    }) or die "cannot open database $file: " . DBI->errstr . "\n";
+
+    my $self = bless {
+        dir  => $abs,
+        dbh  => $dbh,
+        file => $file,
+        stmt => {},
+    }, $class;
+
+    $self->_register_functions;
+    return $self;
+}
+
+sub dbh { $_[0]->{dbh} }
+sub dir { $_[0]->{dir} }
+
+# SQL helpers used by the query language: regular expression matching and
+# string predicates.  Registered per connection.
+sub _register_functions {
+    my ($self) = @_;
+    my $dbh = $self->{dbh};
+    return 1 unless $dbh->can('sqlite_create_function');
+
+    my %regex;
+    my $compile = sub {
+        my ($pattern) = @_;
+        return $regex{$pattern} if exists $regex{$pattern};
+        my $re = eval { qr/$pattern/ };
+        return $regex{$pattern} = $re;
+    };
+
+    $dbh->sqlite_create_function('q4p_matches', 2, sub {
+        my ($text, $pattern) = @_;
+        return undef unless defined $text && defined $pattern;
+        my $re = $compile->($pattern) or return 0;
+        return $text =~ $re ? 1 : 0;
+    });
+
+    $dbh->sqlite_create_function('q4p_contains', 2, sub {
+        my ($text, $needle) = @_;
+        return undef unless defined $text && defined $needle;
+        return index($text, $needle) >= 0 ? 1 : 0;
+    });
+
+    $dbh->sqlite_create_function('q4p_startsWith', 2, sub {
+        my ($text, $prefix) = @_;
+        return undef unless defined $text && defined $prefix;
+        return index($text, $prefix) == 0 ? 1 : 0;
+    });
+
+    $dbh->sqlite_create_function('q4p_endsWith', 2, sub {
+        my ($text, $suffix) = @_;
+        return undef unless defined $text && defined $suffix;
+        my $len = length $suffix;
+        return 0 if $len > length $text;
+        return substr($text, -$len) eq $suffix ? 1 : 0;
+    });
+
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Writing facts
+# ---------------------------------------------------------------------------
+
+sub begin  { my $s = shift; $s->{dbh}->begin_work }
+sub commit { my $s = shift; $s->{dbh}->commit }
+
+sub _stmt {
+    my ($self, $sql) = @_;
+    return $self->{stmt}{$sql} ||= $self->{dbh}->prepare($sql);
+}
+
+sub insert {
+    my ($self, $table, $row) = @_;
+    my @cols = sort keys %$row;
+    my $sql = "INSERT INTO $table (" . join(',', @cols) . ") VALUES ("
+            . join(',', ('?') x @cols) . ")";
+    my $sth = $self->_stmt($sql);
+    $sth->execute(map { $row->{$_} } @cols);
+    return $self->{dbh}->last_insert_id(undef, undef, $table, undef);
+}
+
+sub insert_many {
+    my ($self, $table, $cols, $rows) = @_;
+    return 0 unless @$rows;
+    my $sql = "INSERT INTO $table (" . join(',', @$cols) . ") VALUES ("
+            . join(',', ('?') x @$cols) . ")";
+    my $sth = $self->_stmt($sql);
+    $sth->execute(@$_) for @$rows;
+    return scalar @$rows;
+}
+
+sub set_metric {
+    my ($self, $name, $value) = @_;
+    $self->{dbh}->do('INSERT OR REPLACE INTO metrics (name, value) VALUES (?, ?)',
+        undef, $name, "$value");
+    return 1;
+}
+
+sub get_metric {
+    my ($self, $name) = @_;
+    my $row = $self->{dbh}->selectrow_array('SELECT value FROM metrics WHERE name = ?',
+        undef, $name);
+    return $row;
+}
+
+# Stable ids for files and variables, so the extractor can deduplicate.
+sub file_id {
+    my ($self, $path) = @_;
+    my $ids = $self->{file_ids};
+    return $ids->{$path} if exists $ids->{$path};
+    $self->{dbh}->do('INSERT OR IGNORE INTO files (path) VALUES (?)', undef, $path);
+    my ($id) = $self->{dbh}->selectrow_array('SELECT id FROM files WHERE path = ?',
+        undef, $path);
+    return $ids->{$path} = $id;
+}
+
+# Variables are identified by their lexical scope: `scope` is the node of the
+# block (or sub body, or file) the variable belongs to, so two `my $x` in
+# different blocks are different variables even though they share a name.
+# Package variables live at file scope and are separated by package.
+sub variable_id {
+    my ($self, $name, %opt) = @_;
+    my $file  = $opt{file} // 0;
+    my $scope = defined $opt{scope} ? $opt{scope} : 0;
+    my $pkg   = defined $opt{package} ? $opt{package} : 'main';
+    my $kind  = $opt{kind} // ($scope ? 'lexical' : 'package');
+
+    my $key = join("\0", $file, $scope, $pkg, $name);
+    my $ids = $self->{var_ids};
+    return $ids->{$key} if exists $ids->{$key};
+
+    my ($id) = $self->{dbh}->selectrow_array(
+        'SELECT id FROM variables WHERE name = ? AND scope = ? AND package = ?
+         ORDER BY id LIMIT 1', undef, $name, $scope, $pkg);
+    return $ids->{$key} = $id if defined $id;
+
+    return $ids->{$key} = $self->_new_variable($name, $file, $pkg, $scope, $kind);
+}
+
+# A declaration always creates a fresh variable, even if the name is already
+# used in the same scope (Perl allows a second `my $x` to shadow the first).
+sub declare_variable {
+    my ($self, $name, %opt) = @_;
+    my $file  = $opt{file} // 0;
+    my $scope = defined $opt{scope} ? $opt{scope} : 0;
+    my $pkg   = defined $opt{package} ? $opt{package} : 'main';
+    my $kind  = $opt{kind} // 'lexical';
+
+    my $id = $self->_new_variable($name, $file, $pkg, $scope, $kind);
+    $self->{var_ids}{ join("\0", $file, $scope, $pkg, $name) } = $id;
+    return $id;
+}
+
+sub _new_variable {
+    my ($self, $name, $file, $pkg, $scope, $kind) = @_;
+    my ($sigil) = $name =~ /^([\$\@\%\*])/;
+    my $base = defined $sigil ? substr($name, 1) : $name;
+    return $self->insert('variables', {
+        name    => $name,
+        file    => $file,
+        package => $pkg,
+        sigil   => $sigil,
+        base    => $base,
+        scope   => $scope,
+        kind    => $kind,
+    });
+}
+
+# ---------------------------------------------------------------------------
+# Reading facts
+# ---------------------------------------------------------------------------
+
+sub do {
+    my ($self, $sql, @bind) = @_;
+    return $self->{dbh}->do($sql, undef, @bind);
+}
+
+sub find_variable_id {
+    my ($self, $name, %opt) = @_;
+    return undef unless defined $name;
+    if (defined $opt{file}) {
+        my ($id) = $self->{dbh}->selectrow_array(
+            'SELECT id FROM variables WHERE name = ? AND file = ?',
+            undef, $name, $opt{file});
+        return $id if defined $id;
+    }
+    my ($id) = $self->{dbh}->selectrow_array(
+        'SELECT id FROM variables WHERE name = ? ORDER BY id LIMIT 1', undef, $name);
+    return $id;
+}
+
+sub clear {
+    my ($self, @tables) = @_;
+    $self->{dbh}->do("DELETE FROM $_") for @tables;
+    return 1;
+}
+
+sub node_line {
+    my ($self, $node_id) = @_;
+    return undef unless defined $node_id;
+    my ($line) = $self->{dbh}->selectrow_array(
+        'SELECT line FROM nodes WHERE id = ?', undef, $node_id);
+    return $line;
+}
+
+sub select_all {
+    my ($self, $sql, @bind) = @_;
+    my $sth = $self->{dbh}->prepare($sql);
+    $sth->execute(@bind);
+    return $sth->fetchall_arrayref({});
+}
+
+sub select_row {
+    my ($self, $sql, @bind) = @_;
+    my $sth = $self->{dbh}->prepare($sql);
+    $sth->execute(@bind);
+    return $sth->fetchrow_hashref;
+}
+
+sub node_location {
+    my ($self, $node_id) = @_;
+    return undef unless defined $node_id;
+    return $self->select_row(
+        'SELECT n.id, n.kind, n.name, n.value, n.line, n.col, n.end_line, n.end_col,
+                f.path AS file
+         FROM nodes n LEFT JOIN files f ON f.id = n.file WHERE n.id = ?', $node_id);
+}
+
+sub node_text {
+    my ($self, $node_id) = @_;
+    my $row = $self->node_location($node_id) or return '';
+    return $row->{value} if defined $row->{value} && length $row->{value};
+    return $row->{name} // '';
+}
+
+sub stats {
+    my ($self) = @_;
+    my %stats;
+    for my $table (qw(files nodes subs calls variables strings taint_flows)) {
+        my ($n) = $self->{dbh}->selectrow_array("SELECT COUNT(*) FROM $table");
+        $stats{$table} = $n // 0;
+    }
+    my ($loc) = $self->{dbh}->selectrow_array('SELECT SUM(lines) FROM files');
+    $stats{lines} = $loc // 0;
+    return \%stats;
+}
+
+sub finish {
+    my ($self) = @_;
+    $self->{stmt} = {};
+    $self->{dbh}->disconnect if $self->{dbh};
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+sub _now {
+    my @t = gmtime;
+    return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
+        $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
+sub _yaml_scalar {
+    my ($v) = @_;
+    return '~' unless defined $v;
+    return $v if $v =~ /^[A-Za-z0-9_.\/-]+$/;
+    $v =~ s/\\/\\\\/g;
+    $v =~ s/"/\\"/g;
+    return qq{"$v"};
+}
+
+sub _slurp {
+    my ($file) = @_;
+    CORE::open my $fh, '<', $file or die "cannot read $file: $!\n";
+    local $/;
+    my $text = <$fh>;
+    CORE::close $fh;
+    return $text;
+}
+
+sub _write_file {
+    my ($file, $text) = @_;
+    CORE::open my $fh, '>', $file or die "cannot write $file: $!\n";
+    print {$fh} $text;
+    CORE::close $fh;
+    return 1;
+}
+
+1;

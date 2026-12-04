@@ -1,0 +1,148 @@
+use strict;
+use warnings;
+use Test::More;
+use lib 'lib';
+
+use File::Temp ();
+use CodeQL4Perl::Database;
+use CodeQL4Perl::Extractor;
+use CodeQL4Perl::Taint;
+use CodeQL4Perl::Engine;
+use CodeQL4Perl::QL;
+use CodeQL4Perl::Output;
+use CodeQL4Perl::CLI;
+
+sub build {
+    my ($root, $with_taint) = @_;
+    my $tmp = File::Temp->newdir(CLEANUP => 1);
+    my $db = CodeQL4Perl::Database->create("$tmp", overwrite => 1, source_root => $root);
+    my $ex = CodeQL4Perl::Extractor->new(db => $db);
+    $db->begin;
+    $ex->extract_tree($root, CodeQL4Perl::CLI->discover_files($root));
+    $db->commit;
+    CodeQL4Perl::Taint->new(db => $db)->run if $with_taint;
+    return ($db, $tmp);
+}
+
+sub locations {
+    my ($db, $query_file) = @_;
+    my $engine = CodeQL4Perl::Engine->new(db => $db);
+    my $result = $engine->run_query(CodeQL4Perl::QL->parse_file($query_file));
+    return [
+        map {
+            my $loc = CodeQL4Perl::Output::location_for($_);
+            $loc ? "$loc->{file}:$loc->{line}" : 'no-location'
+        } @{ $result->{rows} }
+    ];
+}
+
+my ($db, $tmp) = build('t/fixtures', 1);
+my $flows = $db->get_metric('taintFlows');
+cmp_ok($flows, '>', 10, "taint analysis produced flows ($flows)");
+
+# What the vulnerable fixture must report.
+my %expected = (
+    'perl/command-injection' => [
+        qw(vulnerable/app.pl:13 vulnerable/app.pl:14 vulnerable/app.pl:15
+           vulnerable/app.pl:41 vulnerable/pipeline.pl:20 vulnerable/pipeline.pl:27),
+    ],
+    'perl/code-injection' => ['vulnerable/app.pl:18'],
+    'perl/sql-injection'  => ['vulnerable/app.pl:23'],
+    'perl/format-string'  => ['vulnerable/app.pl:30'],
+    'perl/regex-injection' => ['vulnerable/app.pl:33'],
+    'perl/unsafe-deserialization' => ['vulnerable/app.pl:37'],
+    'perl/path-traversal' => [
+        qw(vulnerable/app.pl:15 vulnerable/app.pl:26 vulnerable/app.pl:27
+           vulnerable/pipeline.pl:35),
+    ],
+    'perl/hardcoded-credentials' => [
+        qw(vulnerable/pipeline.pl:6 vulnerable/pipeline.pl:7),
+    ],
+    'perl/insecure-randomness' => [
+        qw(vulnerable/pipeline.pl:11 vulnerable/pipeline.pl:12),
+    ],
+    'perl/world-writable-file' => ['vulnerable/pipeline.pl:15'],
+);
+
+my %query_file = (
+    'perl/command-injection'      => 'CommandInjection.ql',
+    'perl/code-injection'         => 'CodeInjection.ql',
+    'perl/sql-injection'          => 'SqlInjection.ql',
+    'perl/format-string'          => 'FormatString.ql',
+    'perl/regex-injection'        => 'RegexInjection.ql',
+    'perl/unsafe-deserialization' => 'UnsafeDeserialization.ql',
+    'perl/path-traversal'         => 'PathTraversal.ql',
+    'perl/hardcoded-credentials'  => 'HardcodedCredentials.ql',
+    'perl/insecure-randomness'    => 'InsecureRandomness.ql',
+    'perl/world-writable-file'    => 'WorldWritableFile.ql',
+);
+
+for my $id (sort keys %expected) {
+    my @got = sort @{ locations($db, "ql/perl/security/$query_file{$id}") };
+    is_deeply(\@got, [ sort @{ $expected{$id} } ], "$id reports exactly the vulnerable sites");
+}
+
+# Explicit anti-false-positives.
+my @cmd = @{ locations($db, 'ql/perl/security/CommandInjection.ql') };
+ok(!(grep { /app\.pl:50/ } @cmd), 'quotemeta() prevents a command injection finding');
+ok(!(grep { /app\.pl:47/ } @cmd), 'a multi-argument system() call is not shell injection');
+ok(!(grep { /app\.pl:44/ } @cmd), 'a literal command is not reported');
+
+my @cmd_full = @{ locations($db, 'ql/perl/security/CommandInjection.ql') };
+ok(!(grep { /pipeline\.pl:28/ } @cmd_full), 'a literal three-argument open is not reported');
+
+# The clean fixture must produce nothing at all.
+my ($clean, $clean_tmp) = build('t/fixtures/clean', 1);
+is($clean->get_metric('taintFlows'), 0, 'no taint flows in the clean fixture');
+for my $id (sort keys %query_file) {
+    my @got = @{ locations($clean, "ql/perl/security/$query_file{$id}") };
+    is(scalar @got, 0, "$id is silent on the clean fixture");
+}
+
+# Sanitised values do not flow: no recorded path travels through $quoted.
+my @vias = map { $_->{via} } @{ $db->select_all('SELECT DISTINCT via FROM taint_flows') };
+ok(!(grep { defined && $_ eq '\$quoted' } @vias), 'no flow carries the sanitised $quoted');
+
+# Every flow records an ordered path with the endpoints it claims.
+my $flow_rows = $db->select_all(
+    'SELECT id, source_node, sink_node FROM taint_flows ORDER BY id');
+ok(scalar @$flow_rows > 0, 'there are flows to inspect');
+
+my (@path_problems, %step_kinds);
+for my $f (@$flow_rows) {
+    my $steps = $db->select_all(
+        'SELECT position, node, kind FROM taint_steps WHERE flow = ? ORDER BY position',
+        $f->{id});
+    if (!@$steps) {
+        push @path_problems, "flow $f->{id} has no steps";
+        next;
+    }
+    push @path_problems, "flow $f->{id} does not start at its source"
+        unless defined $steps->[0]{node} && $steps->[0]{node} == $f->{source_node};
+    push @path_problems, "flow $f->{id} does not end at its sink"
+        unless defined $steps->[-1]{node} && $steps->[-1]{node} == $f->{sink_node};
+    push @path_problems, "flow $f->{id} does not start with a source step"
+        unless $steps->[0]{kind} eq 'source';
+    push @path_problems, "flow $f->{id} does not end with a sink step"
+        unless $steps->[-1]{kind} eq 'sink';
+    for my $i (0 .. $#$steps) {
+        push @path_problems, "flow $f->{id} step $i is out of order"
+            if $steps->[$i]{position} != $i;
+        $step_kinds{ $steps->[$i]{kind} }++;
+    }
+}
+is_deeply(\@path_problems, [], 'every taint flow records a complete, ordered path');
+
+ok($step_kinds{assignment}, 'paths record the assignment that carries the value');
+ok($step_kinds{interpolation}, 'paths record the string interpolation');
+ok($step_kinds{parameter}, 'interprocedural paths record the parameter binding');
+ok($step_kinds{argument}, 'paths record the call argument');
+
+# The analysis records which variable carried the taint.
+my $via = $db->select_all(
+    "SELECT DISTINCT via FROM taint_flows ORDER BY via");
+ok((grep { $_->{via} =~ /CGI/ } @$via), 'the taint source is described in the flow');
+
+$db->finish;
+$clean->finish;
+done_testing();

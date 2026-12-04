@@ -1,0 +1,5 @@
+name: codeql4perl/perl-security
+version: 1.0.0
+description: Security queries for Perl
+libraryPathDependencies: []
+suites: suite.qls

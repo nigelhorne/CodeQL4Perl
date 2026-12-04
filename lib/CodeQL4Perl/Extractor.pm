@@ -1,0 +1,1974 @@
+package CodeQL4Perl::Extractor;
+
+# The extractor: reads Perl source with PPI and writes relational facts into a
+# CodeQL4Perl database.
+#
+#   files, nodes            syntax tree and scopes
+#   variables, var_decls    what each variable is and where it is declared
+#   var_accesses            every read/write of a variable, with subscript chain
+#   assignments             variable <- expression, with the expression's
+#                           referenced variables, nested calls and provenance
+#   calls, call_args        every call with argument regions (position, text,
+#                           referenced variables, nested calls)
+#   strings, interpolations string literals and the variables they interpolate
+#   taint_sources           where untrusted input enters
+#   taint_sinks             where untrusted input would be dangerous
+#
+# Everything downstream (query engine, taint analysis) works only from these
+# facts, exactly like CodeQL's extractor/database split.
+
+use strict;
+use warnings;
+
+use PPI;
+
+use CodeQL4Perl::Interpolate;
+
+our $VERSION = '1.0.0';
+our $MAX_TEXT = 200;
+
+# ---------------------------------------------------------------------------
+# Knowledge tables
+# ---------------------------------------------------------------------------
+
+# Functions called without parentheses.  Perl's list operators and named
+# unary operators; used to decide when a bareword is a call.
+our %BUILTIN = map { $_ => 1 } qw(
+    abs accept alarm atan2 bind binmode bless caller chdir chmod chomp chop chown
+    chr chroot close closedir connect cos crypt dbmclose dbmopen defined delete die
+    dump each endgrent endhostent endnetent endprotoent endpwent endservent eof eval
+    evalbytes exec exists exit exp fc fcntl fileno flock fork format formline getc
+    getgrent getgrgid getgrnam gethostbyaddr gethostbyname gethostent getlogin
+    getnetbyaddr getnetbyname getnetent getpeername getpgrp getppid getpriority
+    getprotobyname getprotobynumber getprotoent getpwent getpwnam getpwuid
+    getservbyname getservbyport getservent getsockname getsockopt glob gmtime goto
+    grep hex index int ioctl join keys kill last lc lcfirst length link listen local
+    localtime lock log lstat map mkdir msgctl msgget msgrcv msgsnd my next no oct
+    open opendir ord our pack pipe pop pos print printf prototype push quotemeta
+    rand read readdir readline readlink readpipe recv redo ref rename require reset
+    return reverse rewinddir rindex rmdir say scalar seek seekdir select semctl
+    semget semop send setgrent sethostent setnetent setpgrp setpriority setprotoent
+    setpwent setservent setsockopt shift shmctl shmget shmread shmwrite shutdown sin
+    sleep socket socketpair sort splice split sprintf sqrt srand stat state study sub
+    substr symlink syscall sysopen sysread sysseek system syswrite tell telldir tie
+    tied time times truncate uc ucfirst umask undef unlink unpack unshift untie use
+    utime values vec wait waitpid wantarray warn write
+);
+
+# Structural keywords are never function calls.
+delete @BUILTIN{qw(
+    sub use no my our local state return next last redo goto if unless else elsif
+    while until for foreach given when default continue package
+)};
+
+# Functions that make their input safe for a class of sinks.
+our %SANITIZER = map { $_ => 1 } qw(
+    quotemeta int abs looks_like_number basename uri_escape uri_escape_utf8
+    encode_entities escapeHTML escape_html html_escape quote
+);
+
+# Functions whose result is made of their arguments: taint in an argument
+# taints the result.  Anything not listed here is treated as a pass-through
+# call as well (the conservative choice for interprocedural taint), so this
+# list only documents the ones we know are pure string/number transforms.
+our %PROPAGATOR = map { $_ => 1 } qw(
+    chomp chop lc lcfirst uc ucfirst fc substr join split sprintf reverse
+    scalar string trim strip trim_leading trim_trailing encode decode
+    decode_json encode_json to_json from_json dumper map grep sort
+);
+
+# Sinks: [ function name, specification ].
+#   args   => [positions] | 'all'
+#   kind   => taint kind written to taint_sinks/taint_flows
+#   method => 1 (only method calls), 0 (only plain calls), undef (both)
+our @SINKS = (
+    [ system  => { args => 'command', kind => 'CommandInjection' } ],
+    [ exec    => { args => 'command', kind => 'CommandInjection' } ],
+    [ readpipe => { args => [0], kind => 'CommandInjection' } ],
+    [ qx      => { args => [0], kind => 'CommandInjection' } ],
+    [ eval    => { args => [0], kind => 'CodeInjection' } ],
+    [ do      => { args => [0], kind => 'CodeInjection', method => 0 } ],
+    [ require => { args => [0], kind => 'CodeInjection', method => 0 } ],
+
+    [ printf  => { args => [0], kind => 'FormatString' } ],
+    [ sprintf => { args => [0], kind => 'FormatString' } ],
+
+    [ qr      => { args => [0], kind => 'RegexInjection' } ],
+
+    [ unlink  => { args => 'all', kind => 'PathTraversal' } ],
+    [ chmod   => { args => [1], kind => 'PathTraversal' } ],
+    [ rename  => { args => 'all', kind => 'PathTraversal' } ],
+    [ mkdir   => { args => [0], kind => 'PathTraversal' } ],
+    [ rmdir   => { args => [0], kind => 'PathTraversal' } ],
+    [ symlink => { args => [0], kind => 'PathTraversal' } ],
+    [ opendir => { args => [1], kind => 'PathTraversal' } ],
+    [ stat    => { args => [0], kind => 'PathTraversal' } ],
+    [ lstat   => { args => [0], kind => 'PathTraversal' } ],
+    [ utime   => { args => [1], kind => 'PathTraversal' } ],
+
+    [ thaw     => { args => [0], kind => 'UnsafeDeserialization' } ],
+    [ retrieve => { args => [0], kind => 'UnsafeDeserialization' } ],
+    [ Load     => { args => [0], kind => 'UnsafeDeserialization' } ],
+    [ LoadFile => { args => [0], kind => 'UnsafeDeserialization' } ],
+
+    [ do       => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ prepare  => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectall_arrayref    => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectrow_arrayref    => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectall_hashref     => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectrow_hashref     => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectcol_arrayref    => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectall_array       => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectrow_array       => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ selectall_rows        => { args => [0], kind => 'SqlInjection', method => 1 } ],
+    [ prepare_cached        => { args => [0], kind => 'SqlInjection', method => 1 } ],
+
+);
+
+# Functions that introduce untrusted input.
+our %SOURCE_CALL = (
+    param        => 'CGI/form parameter',
+    getParam     => 'CGI/form parameter',
+    Vars         => 'CGI parameter hash',
+    query_parameters => 'request parameter',
+    body_parameters  => 'request parameter',
+    request_parameters => 'request parameter',
+);
+
+our %ASSIGN_OP = map { $_ => 1 } qw(.= ||= &&= //= += -= *= /= %= x= **= <<= >>= =);
+
+# ---------------------------------------------------------------------------
+# Construction
+# ---------------------------------------------------------------------------
+
+sub new {
+    my ($class, %arg) = @_;
+    my $self = bless {
+        db      => $arg{db},
+        log     => [],
+        counts  => {},
+        pkg     => 'main',
+        file_id => undef,
+        path    => '',
+    }, $class;
+    return $self;
+}
+
+sub log_messages { $_[0]->{log} }
+
+sub _log {
+    my ($self, $msg) = @_;
+    push @{ $self->{log} }, $msg;
+    return;
+}
+
+# ---------------------------------------------------------------------------
+# File handling
+# ---------------------------------------------------------------------------
+
+sub extract_tree {
+    my ($self, $root, @paths) = @_;
+
+    for my $path (@paths) {
+        my $text = _slurp($path);
+        unless (defined $text) {
+            $self->_log("skipped unreadable file: $path");
+            next;
+        }
+        my $rel = _relative($path, $root);
+        $self->extract_source($rel, $text);
+    }
+
+    $self->_finish;
+    return 1;
+}
+
+sub extract_file {
+    my ($self, $path, $relpath) = @_;
+    my $text = _slurp($path);
+    return 0 unless defined $text;
+    $self->extract_source($relpath // $path, $text);
+    return 1;
+}
+
+sub extract_source {
+    my ($self, $relpath, $text) = @_;
+
+    my $doc = PPI::Document->new(\$text);
+    unless ($doc) {
+        $self->_log("parse failure: $relpath");
+        $self->{counts}{parse_failures}++;
+        return 0;
+    }
+    $doc->index_locations;
+
+    my $db = $self->{db};
+    my $file_id = $db->file_id($relpath);
+    my $lines = ($text =~ tr/\n//) + 1;
+    $db->do('UPDATE files SET lines = ?, bytes = ? WHERE id = ?',
+        $lines, length($text), $file_id);
+
+    $self->{file_id} = $file_id;
+    $self->{path}    = $relpath;
+    $self->{text}    = $text;
+    $self->{pkg}     = 'main';
+    $self->{counts}{files}++;
+    $self->{counts}{lines} += $lines;
+
+    my $root = $self->_node('File', undef,
+        parent => undef, name => $relpath, line => 1, col => 1);
+
+    my $ctx = { sub => undef, pkg => 'main', file => $file_id };
+
+    # Lexical scopes: the file itself, then one frame per `my`-bearing block.
+    # A variable resolves to the innermost scope that declares it.
+    $self->{scopes} = [];
+    $self->_push_scope($root, is_file => 1);
+
+    for my $stmt ($doc->schildren) {
+        next unless $stmt->isa('PPI::Statement');
+        $self->_visit_statement($stmt, $root, $ctx);
+    }
+
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Node helpers
+# ---------------------------------------------------------------------------
+
+sub _node {
+    my ($self, $kind, $el, %extra) = @_;
+
+    my ($line, $col, $end_line, $end_col);
+    if ($el) {
+        ($line, $col) = _line_col($el);
+        my $content = eval { $el->content } // '';
+        my $newlines = ($content =~ tr/\n//);
+        if (defined $line) {
+            $end_line = $line + $newlines;
+            $end_col = $newlines
+                ? length($content) - rindex($content, "\n")
+                : $col + length($content);
+        }
+    }
+    $line = $extra{line} if defined $extra{line};
+    $col  = $extra{col}  if defined $extra{col};
+
+    my $id = $self->{db}->insert('nodes', {
+        parent   => $extra{parent},
+        kind     => $kind,
+        name     => $extra{name},
+        value    => $extra{value},
+        file     => $self->{file_id},
+        line     => $line,
+        col      => $col,
+        end_line => $end_line,
+        end_col  => $end_col,
+    });
+    $self->{counts}{nodes}++;
+    return $id;
+}
+
+sub _text {
+    my ($self, $el) = @_;
+    return '' unless defined $el;
+    my $t = eval { $el->content };
+    return '' unless defined $t;
+    $t =~ s/\s+/ /g;
+    $t =~ s/^\s+//;
+    $t =~ s/\s+$//;
+    return length($t) > $MAX_TEXT ? substr($t, 0, $MAX_TEXT) . '...' : $t;
+}
+
+sub _region_text {
+    my ($self, $els) = @_;
+    my $t = join(' ', map { $self->_text($_) } @$els);
+    return length($t) > $MAX_TEXT ? substr($t, 0, $MAX_TEXT) . '...' : $t;
+}
+
+sub _line_col {
+    my ($el) = @_;
+    my $line = eval { $el->line_number };
+    my $col  = eval { $el->column_number };
+    return ($line, $col);
+}
+
+# ---------------------------------------------------------------------------
+# Statements
+# ---------------------------------------------------------------------------
+
+sub _visit_statement {
+    my ($self, $stmt, $parent, $ctx) = @_;
+
+    if ($stmt->isa('PPI::Statement::Package')) {
+        return $self->_visit_package($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Include')) {
+        return $self->_visit_include($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Sub')) {
+        return $self->_visit_sub($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Variable')) {
+        return $self->_visit_declaration($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Compound')) {
+        return $self->_visit_compound($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Scheduled')) {
+        return $self->_visit_scheduled($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Break')) {
+        return $self->_visit_break($stmt, $parent, $ctx);
+    }
+    if ($stmt->isa('PPI::Statement::Data')
+        or $stmt->isa('PPI::Statement::End')
+        or $stmt->isa('PPI::Statement::Null')) {
+        return 0;
+    }
+
+    my @els = $stmt->schildren;
+    return 0 unless @els;
+
+    my $snode = $self->_node('Statement', $stmt, parent => $parent,
+        value => $self->_text($stmt));
+
+    if (my $op_index = _find_assign_op(\@els)) {
+        return $self->_assignment(\@els, $op_index, $snode, $ctx);
+    }
+
+    $self->_region(\@els, $snode, $ctx);
+    return 1;
+}
+
+sub _visit_package {
+    my ($self, $stmt, $parent, $ctx) = @_;
+    my $name = $stmt->namespace || 'main';
+    my $node = $self->_node('Package', $stmt, parent => $parent,
+        name => $name, value => "package $name");
+    my ($line) = _line_col($stmt);
+    $self->{db}->insert('packages', {
+        name => $name, file => $self->{file_id}, line => $line, node => $node,
+    });
+    $self->{pkg} = $name;
+    $ctx->{pkg}  = $name;
+    return 1;
+}
+
+sub _visit_include {
+    my ($self, $stmt, $parent, $ctx) = @_;
+    my $type    = $stmt->type || 'use';
+    my $module  = $stmt->module;
+    my $version = $stmt->version;
+    my $node = $self->_node('Include', $stmt, parent => $parent,
+        name => $module, value => $self->_text($stmt));
+    my ($line) = _line_col($stmt);
+    $self->{db}->insert('includes', {
+        file => $self->{file_id}, line => $line, type => $type,
+        module => $module, version => $version, node => $node,
+    });
+    $self->{counts}{includes}++;
+
+    # use lib '...' and require of a literal path are still code origins.
+    if (defined $module && $module eq 'lib') {
+        my @els = grep { !$_->isa('PPI::Statement') } $stmt->schildren;
+        $self->_region(\@els, $node, $ctx);
+    }
+    return 1;
+}
+
+# my/our/local/state declarations, with or without an initialiser.
+sub _visit_declaration {
+    my ($self, $stmt, $parent, $ctx) = @_;
+
+    my @els = $stmt->schildren;
+    return 0 unless @els;
+
+    my $type = eval { $stmt->type } || 'my';
+    my $snode = $self->_node('Declaration', $stmt, parent => $parent,
+        name => $type, value => $self->_text($stmt));
+
+    my @vars = eval { $stmt->symbols };
+    my @declared;
+    for my $sym (@vars) {
+        my ($vnode, $vid) = $self->_declare_var($sym, $type, $snode, $ctx);
+        push @declared, {
+            name => $sym->content, node => $vnode, var => $vid, sym => $sym,
+        };
+    }
+
+    # `my ($a, $b);` declares without assigning.  A loop header such as
+    # `for my $x (@list)` is a compound statement in PPI, not a declaration,
+    # and is handled in _visit_compound().
+    return 1 unless defined _find_assign_op(\@els);
+
+    my $op_index = _find_assign_op(\@els);
+    my $op = $els[$op_index]->content;
+    my @rhs = @els[$op_index + 1 .. $#els];
+    my $rhs = $self->_region(\@rhs, $snode, $ctx);
+
+    if (@declared && _is_magic_underscore(\@rhs)) {
+        # my ($a, $b) = @_; each variable receives one argument.
+        return 1;
+    }
+
+    for my $d (@declared) {
+        $self->_record_assignment($d, $rhs, $op, $snode, $ctx);
+    }
+    return 1;
+}
+
+sub _is_magic_underscore {
+    my ($els) = @_;
+    my @real = _significant(grep { !$_->isa('PPI::Statement::Expression') } @$els);
+    if (@real == 1 && $real[0]->isa('PPI::Statement::Expression')) {
+        @real = _significant($real[0]->schildren);
+    }
+    return 0 unless @real == 1;
+    my $el = $real[0];
+    return ($el->isa('PPI::Token::Magic') && $el->content eq '@_') ? 1 : 0;
+}
+
+sub _declare_var {
+    my ($self, $sym, $type, $parent, $ctx, %opt) = @_;
+
+    my $name = eval { $sym->content } // '';
+    my ($line, $col) = _line_col($sym);
+
+    my $vid;
+    if ($type eq 'my' or $type eq 'state') {
+        $vid = $self->_declare_lexical($name, $line);
+    }
+    else {
+        # `our` and `local` name a package variable, which lives at file
+        # scope; `our` also makes the name visible through the current block.
+        $vid = $self->_vid($name, line => $line, package_only => 1);
+        $self->{scope}{vars}{$name} =
+            { var => $vid, line => $line, pkg => $self->{pkg} }
+            if $type eq 'our';
+    }
+
+    my $vnode = $self->_node('Variable', $sym, parent => $parent,
+        name => $name, value => $name, line => $line, col => $col);
+    $self->_var_access($vid, $vnode, $sym, $ctx, '', 'write', $line, $col);
+    $self->{db}->insert('var_decls', {
+        var => $vid, decl_kind => $opt{decl_kind} // $type, sub => $ctx->{sub},
+        file => $self->{file_id}, line => $line, node => $vnode,
+    });
+    return ($vnode, $vid);
+}
+
+# ---------------------------------------------------------------------------
+# Lexical scopes
+# ---------------------------------------------------------------------------
+
+sub _push_scope {
+    my ($self, $node, %opt) = @_;
+    push @{ $self->{scopes} }, {
+        node    => $node,
+        is_file => $opt{is_file} ? 1 : 0,
+        vars    => {},
+    };
+    $self->{scope} = $self->{scopes}[-1];
+    return $self->{scope};
+}
+
+sub _pop_scope {
+    my ($self) = @_;
+    pop @{ $self->{scopes} };
+    $self->{scope} = $self->{scopes}[-1];
+    return 1;
+}
+
+# Declare a fresh variable in the innermost lexical scope.
+sub _declare_lexical {
+    my ($self, $name, $line) = @_;
+    my $scope = $self->{scope} or return undef;
+    my $vid = $self->{db}->declare_variable($name,
+        file    => $self->{file_id},
+        package => $self->{pkg},
+        scope   => $scope->{node},
+        kind    => 'lexical');
+    $scope->{vars}{$name} = { var => $vid, line => $line };
+    return $vid;
+}
+
+sub _record_assignment {
+    my ($self, $decl, $rhs, $op, $snode, $ctx) = @_;
+
+    my ($line) = _line_col($decl->{sym});
+    my $id = $self->{db}->insert('assignments', {
+        var        => $decl->{var},
+        lhs_node   => $decl->{node},
+        rhs_node   => $rhs->{node},
+        value      => $rhs->{value} // $rhs->{node},
+        op         => $op,
+        sub        => $ctx->{sub},
+        file       => $self->{file_id},
+        line       => $line,
+        statement  => $snode,
+        sanitized  => $rhs->{sanitized} ? 1 : 0,
+        source     => $rhs->{source},
+        nested_calls => join(',', @{ $rhs->{calls} }),
+    });
+    my $refs = $rhs->{refs};
+    # Compound assignment reads the old value as well ('for' is not one).
+    $refs = [ @$refs, { var => $decl->{var}, node => $decl->{node}, kind => 'variable' } ]
+        if $op =~ /=$/;
+    $self->_refs('assignment', $id, $refs);
+    $self->_mark_assignment_calls($id, $decl->{var}, $rhs->{calls});
+    $self->{counts}{assignments}++;
+    return $id;
+}
+
+sub _visit_break {
+    my ($self, $stmt, $parent, $ctx) = @_;
+
+    my @els = $stmt->schildren;
+    my $word = @els ? $els[0]->content : '';
+    return 0 unless $word eq 'return';
+
+    my $node = $self->_node('Return', $stmt, parent => $parent,
+        value => $self->_text($stmt));
+    my ($line) = _line_col($stmt);
+    my @expr = @els[1 .. $#els];
+    my $region = @expr ? $self->_region(\@expr, $node, $ctx) : undef;
+
+    my $id = $self->{db}->insert('returns', {
+        sub   => $ctx->{sub},
+        node  => $node,
+        expr  => $region ? $region->{node} : undef,
+        file  => $self->{file_id},
+        line  => $line,
+        sanitized => $region ? ($region->{sanitized} ? 1 : 0) : 0,
+        source => $region ? $region->{source} : undef,
+        nested_calls => $region ? join(',', @{ $region->{calls} }) : '',
+    });
+    $self->_refs('return', $id, $region->{refs}) if $region;
+    $self->{counts}{returns}++;
+    return 1;
+}
+
+sub _visit_compound {
+    my ($self, $stmt, $parent, $ctx) = @_;
+    my $type = eval { $stmt->type } || 'if';
+    my $node = $self->_node('Compound', $stmt, parent => $parent,
+        name => $type, value => $self->_text($stmt));
+
+    my $is_loop = ($type eq 'for' || $type eq 'foreach');
+    $self->_push_scope($node) if $is_loop;
+    $self->_visit_loop_header($stmt, $node, $ctx) if $is_loop;
+
+    for my $child ($stmt->schildren) {
+        my $cls = ref $child;
+        if ($child->isa('PPI::Structure::Condition')) {
+            $self->_region([ $child->schildren ], $node, $ctx);
+        }
+        elsif ($child->isa('PPI::Structure::For')) {
+            # C-style `for (my $i = 0; $i < 10; $i++)`: the header is ordinary
+            # statements.
+            for my $inner (grep { $_->isa('PPI::Statement') } $child->schildren) {
+                $self->_visit_statement($inner, $node, $ctx);
+            }
+        }
+        elsif ($child->isa('PPI::Structure::Block')) {
+            my $bnode = $self->_node('Block', $child, parent => $node);
+            $self->_visit_block($child, $bnode, $ctx);
+        }
+        elsif ($child->isa('PPI::Statement')) {
+            $self->_visit_statement($child, $node, $ctx);
+        }
+    }
+
+    $self->_pop_scope if $is_loop;
+    return 1;
+}
+
+# `for my $x (@list)` puts the declaration in the compound's header: PPI gives
+# the `my`, the symbol and the list as children of the compound, not as a
+# declaration statement.  Declare the loop variable and assign it the list, so
+# a loop over tainted values taints the loop variable.
+sub _visit_loop_header {
+    my ($self, $stmt, $node, $ctx) = @_;
+
+    my @kids = $stmt->schildren;
+    my ($list_index) = grep { $kids[$_]->isa('PPI::Structure::List') } 0 .. $#kids;
+    return 0 unless defined $list_index;
+
+    my ($decl_index) = grep {
+        $kids[$_]->isa('PPI::Token::Word')
+            && $kids[$_]->content =~ /^(?:my|our|state|local)$/
+    } grep { $_ < $list_index } 0 .. $#kids;
+    return 0 unless defined $decl_index;
+
+    my $decl = $kids[$decl_index]->content;
+    my @syms = grep {
+        $_->isa('PPI::Token::Symbol') && $_->content =~ /^[\$\@]/
+    } @kids[ $decl_index + 1 .. $list_index - 1 ];
+    return 0 unless @syms;
+
+    # Pass the list structure itself: _region() does not descend into a bare
+    # PPI::Statement, and the list's children are wrapped in one.
+    my $rhs = $self->_region([ $kids[$list_index] ], $node, $ctx);
+    for my $sym (@syms) {
+        my ($vnode, $vid) = $self->_declare_var($sym, $decl, $node, $ctx);
+        $self->_record_assignment(
+            { name => $sym->content, node => $vnode, var => $vid, sym => $sym },
+            $rhs, 'for', $node, $ctx);
+    }
+    return 1;
+}
+
+sub _visit_scheduled {
+    my ($self, $stmt, $parent, $ctx) = @_;
+    my $node = $self->_node('Scheduled', $stmt, parent => $parent,
+        value => $self->_text($stmt));
+    for my $child ($stmt->schildren) {
+        next unless $child->isa('PPI::Structure::Block');
+        my $bnode = $self->_node('Block', $child, parent => $node);
+        $self->_visit_block($child, $bnode, $ctx);
+    }
+    return 1;
+}
+
+sub _visit_block {
+    my ($self, $block, $parent, $ctx, %opt) = @_;
+    my @stmts = grep { $_->isa('PPI::Statement') } $block->schildren;
+    my $skip = $opt{skip} || 0;
+
+    # Every block is a lexical scope; `no_scope` is used by sub bodies, whose
+    # scope is opened before the parameters are extracted.
+    my $own_scope = !$opt{no_scope};
+    $self->_push_scope($parent) if $own_scope;
+
+    for my $i ($skip .. $#stmts) {
+        $self->_visit_statement($stmts[$i], $parent, $ctx);
+    }
+
+    $self->_pop_scope if $own_scope;
+    return scalar @stmts;
+}
+
+# ---------------------------------------------------------------------------
+# Subroutines
+# ---------------------------------------------------------------------------
+
+sub _visit_sub {
+    my ($self, $stmt, $parent, $ctx) = @_;
+
+    my $name = eval { $stmt->name };
+    my $pkg  = $self->{pkg};
+    my $proto = eval { $stmt->prototype };
+    my ($line, $col) = _line_col($stmt);
+
+    my $node = $self->_node($name ? 'Sub' : 'AnonymousSub', $stmt,
+        parent => $parent,
+        name   => (defined $name && length $name) ? $name : '<anonymous>',
+        value  => (defined $name && length $name) ? "sub $name" : 'sub { ... }');
+
+    my $sub_id = $self->{db}->insert('subs', {
+        name      => (defined $name && length $name) ? $name : '',
+        package   => $pkg,
+        file      => $self->{file_id},
+        line      => $line,
+        col       => $col,
+        node      => $node,
+        prototype => $proto,
+        anonymous => (defined $name && length $name) ? 0 : 1,
+        is_method => 0,
+        nparams   => 0,
+    });
+    $self->{counts}{subs}++;
+
+    my $block = eval { $stmt->block };
+    my $body = $self->_node('Block', $block, parent => $node);
+
+    my $subctx = { %$ctx, sub => $sub_id, pkg => $pkg };
+
+    my ($nparams, $consumed, $is_method) = (0, 0, 0);
+    if ($block) {
+        $self->_push_scope($body);
+        ($nparams, $consumed, $is_method) =
+            $self->_extract_params($block, $sub_id, $subctx);
+        $self->_visit_block($block, $body, $subctx,
+            skip => $consumed, no_scope => 1);
+        $self->_pop_scope;
+    }
+
+    $self->{db}->do(
+        'UPDATE subs SET nparams = ?, is_method = ?, body = ? WHERE id = ?',
+        $nparams, $is_method, $body, $sub_id);
+
+    return 1;
+}
+
+# Recognise ($a, $b) = @_ and repeated $x = shift at the top of a sub body.
+sub _extract_params {
+    my ($self, $block, $sub_id, $ctx) = @_;
+
+    my @stmts = grep { $_->isa('PPI::Statement') } $block->schildren;
+    return (0, 0, 0) unless @stmts;
+
+    my $first = $stmts[0];
+    if ($first->isa('PPI::Statement::Variable') && (eval { $first->type } // '') eq 'my') {
+        my @els = $first->schildren;
+        my $op = _find_assign_op(\@els);
+        if (defined $op) {
+            my @rhs = @els[$op + 1 .. $#els];
+            if (_is_magic_underscore(\@rhs)) {
+                my @vars = eval { $first->symbols };
+                my $pos = 0;
+                for my $sym (@vars) {
+                    my $vname = $sym->content;
+                    my ($vnode, $vid) = $self->_declare_var(
+                        $sym, 'my', $sub_id, $ctx, decl_kind => 'param');
+                    my ($line) = _line_col($sym);
+                    $self->{db}->insert('params', {
+                        sub => $sub_id, var => $vid, name => $vname,
+                        position => $pos, node => $vnode, line => $line,
+                    });
+                    $pos++;
+                }
+                my $method = ($vars[0] && $vars[0]->content =~ /^\$(?:self|class)$/) ? 1 : 0;
+                return (scalar @vars, 1, $method);
+            }
+        }
+    }
+
+    # my $self = shift; my $x = shift;
+    my ($pos, $count) = (-1, 0);
+    for my $s (@stmts) {
+        last unless $s->isa('PPI::Statement::Variable');
+        my @els = $s->schildren;
+        my $op = _find_assign_op(\@els);
+        last unless defined $op;
+        my @rhs = _significant(@els[$op + 1 .. $#els]);
+        my $rhs_text = join(' ', map { $self->_text($_) } @rhs);
+        last unless $rhs_text =~ /^shift(?:\s*\@_)?$/;
+        my @vars = eval { $s->symbols };
+        last unless @vars == 1;
+        my $sym = $vars[0];
+        my $vname = $sym->content;
+        my ($vnode, $vid) = $self->_declare_var(
+            $sym, 'my', $sub_id, $ctx, decl_kind => 'param');
+        my ($line) = _line_col($sym);
+        $self->{db}->insert('params', {
+            sub => $sub_id, var => $vid, name => $vname,
+            position => $pos < 0 ? 0 : $pos, node => $vnode, line => $line,
+        });
+        $pos = $pos < 0 ? 1 : $pos + 1;
+        $count++;
+    }
+    if ($count) {
+        my @firstvars = $stmts[0]->symbols;
+        my $method = ($firstvars[0] && $firstvars[0]->content =~ /^\$(?:self|class)$/) ? 1 : 0;
+        return ($count, $count, $method);
+    }
+
+    return (0, 0, 0);
+}
+
+# ---------------------------------------------------------------------------
+# Assignments in plain statements: $x = ..., $h{k} .= ...
+# ---------------------------------------------------------------------------
+
+sub _assignment {
+    my ($self, $els, $op_index, $snode, $ctx) = @_;
+
+    my $op = $els->[$op_index]->content;
+    my @lhs = @$els[0 .. $op_index - 1];
+    my @rhs = @$els[$op_index + 1 .. $#$els];
+    return 0 unless @lhs;
+
+    my $rhs = $self->_region(\@rhs, $snode, $ctx);
+
+    # The left-hand side may be a list, a slice, or a single variable
+    # (possibly with a subscript chain).
+    my @declared;
+    my $i = 0;
+    while ($i < @lhs) {
+        my $el = $lhs[$i];
+        if ($el->isa('PPI::Token::Symbol')) {
+            my ($handle, $next) = $self->_consume_chain(\@lhs, $i, $snode, $ctx);
+            my ($vnode, $vid) = $self->_var_ref($el, $snode, $ctx, $handle, 'write');
+            push @declared, {
+                name => $el->content, node => $vnode, var => $vid, sym => $el,
+            };
+            $i = $next;
+            next;
+        }
+        if ($el->isa('PPI::Structure::List')) {
+            my @inner = $self->_structure_elements($el);
+            my @sub = $self->_assignment(\@inner, _find_assign_op(\@inner), $snode, $ctx)
+                if _find_assign_op(\@inner);
+            $i++;
+            next;
+        }
+        $i++;
+    }
+
+    for my $d (@declared) {
+        $self->_record_assignment($d, $rhs, $op, $snode, $ctx);
+    }
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Expressions
+# ---------------------------------------------------------------------------
+
+# Walk a list of expression elements, recording variables, calls, literals and
+# string interpolations.  Returns the variables referenced, the calls made,
+# whether the whole region is a source or has been sanitised.
+sub _significant {
+    return grep {
+        !$_->isa('PPI::Token::Whitespace')
+            && !$_->isa('PPI::Token::Comment')
+            && !$_->isa('PPI::Token::Pod')
+            && !($_->isa('PPI::Token::Structure') && $_->content eq ';')
+    } @_;
+}
+
+sub _region {
+    my ($self, $elements, $parent, $ctx) = @_;
+
+    my @els = _significant(@$elements);
+
+    my $info = {
+        node => undef, value => undef, refs => [], calls => [], source => undef,
+        sanitized => 0, text => '',
+    };
+    return $info unless @els;
+
+    $info->{text} = $self->_region_text(\@els);
+    my $node = $self->_node('Expression', $els[0], parent => $parent,
+        value => $info->{text});
+    $info->{node} = $node;
+
+    my $i = 0;
+    my ($prev, $prev_node) = (undef, undef);
+
+    while ($i < @els) {
+        my $el = $els[$i];
+        my $cls = ref $el;
+
+        if ($el->isa('PPI::Token::Word')) {
+            my $w = $el->content;
+            my $after_arrow = $prev
+                && $prev->isa('PPI::Token::Operator')
+                && $prev->content eq '->';
+            my $after_decl = $prev
+                && $prev->isa('PPI::Token::Word')
+                && $prev->content =~ /^(?:sub|use|no|package|require)$/;
+
+            if ($after_arrow) {
+                my ($args, $next_i) = $self->_collect_args(\@els, $i + 1);
+                my ($name, $ns) = $self->_split_name($w);
+                my ($cid, $cnode) = $self->_record_call(
+                    name      => $name,
+                    namespace => $ns,
+                    is_method => 1,
+                    invocant  => $prev_node,
+                    args      => $args,
+                    parent    => $node,
+                    el        => $el,
+                    ctx       => $ctx,
+                );
+                push @{ $info->{calls} }, $cid;
+                $info->{value} //= $cnode;
+                $self->_source_for_call($cid, $cnode, $name, $prev, $ctx);
+                $self->_sinks_for_call($cid, $cnode, $name, 1, $args, $ctx);
+                $i = $next_i;
+                ($prev, $prev_node) = ($el, $cnode);
+                next;
+            }
+
+            if (!$after_decl && $self->_is_call_word($el, \@els, $i, $prev)) {
+                my ($args, $next_i) = $self->_collect_args(\@els, $i + 1);
+                my ($name, $ns) = $self->_split_name($w);
+                my ($cid, $cnode) = $self->_record_call(
+                    name      => $name,
+                    namespace => $ns,
+                    is_method => 0,
+                    args      => $args,
+                    parent    => $node,
+                    el        => $el,
+                    ctx       => $ctx,
+                );
+                push @{ $info->{calls} }, $cid;
+                $info->{value} //= $cnode;
+                $self->_source_for_call($cid, $cnode, $name, undef, $ctx);
+                $self->_sinks_for_call($cid, $cnode, $name, 0, $args, $ctx);
+
+                # A sanitising call that wraps the whole region cleans it.
+                if ($SANITIZER{$name} && @$args == 1 && $next_i >= @els) {
+                    $info->{sanitized} = 1;
+                }
+                $i = $next_i;
+                ($prev, $prev_node) = ($el, $cnode);
+                next;
+            }
+
+            # Bareword: a constant, a package name, or a hash key.
+            $i++;
+            $prev = $el;
+            $prev_node = undef;
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Symbol')) {
+            my ($handle, $next_i, $inner_refs) = $self->_consume_chain(\@els, $i, $node, $ctx);
+            my ($vnode, $vid) = $self->_var_ref($el, $node, $ctx, $handle, 'read');
+            push @{ $info->{refs} }, { var => $vid, node => $vnode, kind => 'variable' },
+                @{ $inner_refs || [] };
+            $info->{value} //= $vnode;
+            $self->_record_source_var($vid, $vnode, $el, $ctx);
+            $i = $next_i;
+            ($prev, $prev_node) = ($el, $vnode);
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Magic')) {
+            my $name = $el->content;
+            if ($name eq '@_' or $name eq '$_') {
+                my $vnode = $self->_node('Variable', $el, parent => $node,
+                    name => $name, value => $name);
+                my $vid = $self->_vid($name);
+                $self->_var_access($vid, $vnode, $el, $ctx, '', 'read');
+                push @{ $info->{refs} }, { var => $vid, node => $vnode, kind => 'variable' };
+                ($prev, $prev_node) = ($el, $vnode);
+                $i++;
+                next;
+            }
+            $i++;
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Cast')) {
+            # $$ref, @$ref, $#{...}
+            my ($vnode, $vid);
+            my $j = $i + 1;
+            if ($j < @els && $els[$j]->isa('PPI::Token::Symbol')) {
+                my $inner = $els[$j];
+                my $inner_name = $inner->content;
+                ($vnode, $vid) = $self->_var_ref($inner, $node, $ctx, '', 'read');
+                push @{ $info->{refs} }, { var => $vid, node => $vnode, kind => 'variable' };
+                # The dereferenced variable is also the value.
+                my ($dn) = $self->_node('Variable', $el, parent => $node,
+                    name => $el->content . $inner_name,
+                    value => $el->content . $inner_name);
+                $j++;
+            }
+            else {
+                $vnode = $self->_node('Cast', $el, parent => $node,
+                    value => $self->_text($el));
+            }
+            $i = $j;
+            ($prev, $prev_node) = ($el, $vnode);
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Quote::Single')
+            or $el->isa('PPI::Token::Quote::Double')
+            or $el->isa('PPI::Token::Quote::Literal')
+            or $el->isa('PPI::Token::Quote::Interpolate')
+            or $el->isa('PPI::Token::QuoteLike::Command')
+            or $el->isa('PPI::Token::QuoteLike::Backtick')
+            or $el->isa('PPI::Token::QuoteLike::Words')
+            or $el->isa('PPI::Token::HereDoc')) {
+            my $sinfo = $self->_string_token($el, $node, $ctx);
+            push @{ $info->{refs} }, @{ $sinfo->{refs} };
+            push @{ $info->{calls} }, @{ $sinfo->{calls} };
+            $info->{value} //= $sinfo->{node};
+            $i++;
+            ($prev, $prev_node) = ($el, $sinfo->{node});
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Regexp::Match')
+            or $el->isa('PPI::Token::Regexp::Substitute')
+            or $el->isa('PPI::Token::Regexp::Transliterate')
+            or $el->isa('PPI::Token::QuoteLike::Regexp')) {
+            my $rinfo = $self->_regex_token($el, $node, $ctx, \@els, $i);
+            push @{ $info->{refs} }, @{ $rinfo->{refs} };
+            push @{ $info->{calls} }, @{ $rinfo->{calls} };
+            $info->{value} //= $rinfo->{node};
+            $info->{sanitized} = 1 if $rinfo->{sanitized};
+            $i++;
+            ($prev, $prev_node) = ($el, $rinfo->{node});
+            next;
+        }
+
+        if ($el->isa('PPI::Token::QuoteLike::Readline')) {
+            my $text = $el->content;
+            my $vnode = $self->_node('Readline', $el, parent => $node, value => $text);
+            $info->{value} //= $vnode;
+            if ($text eq '<>' or $text =~ /^<\s*STDIN\s*>$/) {
+                my $cid = $self->_synthetic_call('readline', $vnode, $node, $ctx,
+                    description => 'standard input');
+                push @{ $info->{calls} }, $cid;
+                $info->{source} //= 'stdin';
+                $self->_record_source($vnode, 'readline', 'standard input', undef, $ctx);
+            }
+            $i++;
+            ($prev, $prev_node) = ($el, $vnode);
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Number')) {
+            my $vnode = $self->_node('Number', $el, parent => $node,
+                value => $el->content);
+            $info->{value} //= $vnode;
+            $self->{db}->insert('literals', {
+                kind => 'number', value => $el->content,
+                file => $self->{file_id}, line => scalar _line_col($el),
+                node => $vnode,
+            });
+            $i++;
+            ($prev, $prev_node) = ($el, $vnode);
+            next;
+        }
+
+        if ($el->isa('PPI::Structure::List')
+            or $el->isa('PPI::Structure::Constructor')
+            or $el->isa('PPI::Structure::Condition')
+            or $el->isa('PPI::Structure::For')) {
+            my @inner = $self->_structure_elements($el);
+            my $sub = $self->_region(\@inner, $node, $ctx);
+            push @{ $info->{refs} }, @{ $sub->{refs} };
+            push @{ $info->{calls} }, @{ $sub->{calls} };
+            $info->{sanitized} = 1 if $sub->{sanitized};
+            if (defined $sub->{value}) {
+                $info->{value} //= $sub->{value};
+                $prev_node = $sub->{value};
+            }
+            else {
+                $prev_node = $sub->{node};
+            }
+            $i++;
+            ($prev) = ($el);
+            next;
+        }
+
+        if ($el->isa('PPI::Structure::Block')) {
+            # sort/map/grep blocks and anonymous hash values.
+            my $bnode = $self->_node('Block', $el, parent => $node);
+            my @stmts = grep { $_->isa('PPI::Statement') } $el->schildren;
+            if (@stmts) {
+                $self->_visit_block($el, $bnode, $ctx);
+            }
+            else {
+                my @inner = $self->_structure_elements($el);
+                my $sub = $self->_region(\@inner, $bnode, $ctx);
+                push @{ $info->{refs} }, @{ $sub->{refs} };
+                push @{ $info->{calls} }, @{ $sub->{calls} };
+            }
+            $i++;
+            ($prev, $prev_node) = ($el, $bnode);
+            next;
+        }
+
+        if ($el->isa('PPI::Statement::Variable')) {
+            my $before = $self->{counts}{calls} // 0;
+            $self->_visit_declaration($el, $node, $ctx);
+            $i++;
+            ($prev, $prev_node) = ($el, undef);
+            next;
+        }
+
+        if ($el->isa('PPI::Statement')) {
+            $self->_visit_statement($el, $node, $ctx);
+            $i++;
+            next;
+        }
+
+        if ($el->isa('PPI::Token::Operator')) {
+            my $op = $el->content;
+            my $onode = $self->_node('Operator', $el, parent => $node, value => $op);
+            $i++;
+            ($prev, $prev_node) = ($el, $onode);
+            next;
+        }
+
+        $i++;
+        $prev = $el;
+        $prev_node = undef;
+    }
+
+    return $info;
+}
+
+# Elements inside a List/Condition/Constructor structure, flattened so that
+# top-level commas can be found.
+sub _structure_elements {
+    my ($self, $struct) = @_;
+    my @out;
+    for my $child ($struct->schildren) {
+        if ($child->isa('PPI::Statement')) {
+            push @out, $child->schildren;
+        }
+        else {
+            push @out, $child;
+        }
+    }
+    return @out;
+}
+
+# The subscript/dereference chain that follows a variable: $h{k}, $a[0],
+# $obj->{k}[1].  Returns (handle_text, index_of_next_element).
+sub _consume_chain {
+    my ($self, $els, $i, $parent, $ctx) = @_;
+    my $handle = '';
+    my @refs;
+    my $j = $i + 1;
+    while ($j < @$els) {
+        my $el = $els->[$j];
+        if ($el->isa('PPI::Structure::Subscript')) {
+            $handle .= $el->content;
+            if (defined $parent) {
+                my @inner = $self->_structure_elements($el);
+                my $sub = $self->_region(\@inner, $parent, $ctx);
+                push @refs, @{ $sub->{refs} };
+            }
+            $j++;
+            next;
+        }
+        if ($el->isa('PPI::Token::Operator') && $el->content eq '->') {
+            my $nxt = $els->[$j + 1];
+            if ($nxt && $nxt->isa('PPI::Structure::Subscript')) {
+                $handle .= '->' . $nxt->content;
+                if (defined $parent) {
+                    my @inner = $self->_structure_elements($nxt);
+                    my $sub = $self->_region(\@inner, $parent, $ctx);
+                    push @refs, @{ $sub->{refs} };
+                }
+                $j += 2;
+                next;
+            }
+            last;
+        }
+        last;
+    }
+    $handle =~ s/\s+/ /g;
+    $handle = substr($handle, 0, 80) . '...' if length $handle > 80;
+    return ($handle, $j, \@refs);
+}
+
+# ---------------------------------------------------------------------------
+# Calls
+# ---------------------------------------------------------------------------
+
+sub _is_call_word {
+    my ($self, $el, $els, $i, $prev) = @_;
+    my $w = $el->content;
+
+    return 0 if $prev && $prev->isa('PPI::Token::Operator')
+        && $prev->content =~ /^(?:=>|->|::)$/;
+    return 0 if $prev && $prev->isa('PPI::Token::Word')
+        && $prev->content =~ /^(?:sub|use|no|package)$/;
+    # $h{word} and @{word}: hash keys and symbol table entries.
+    return 0 if $el->parent && $el->parent->isa('PPI::Structure::Subscript');
+
+    my $next = $els->[$i + 1];
+    return 1 if $next && $next->isa('PPI::Structure::List');
+    return 1 if $BUILTIN{$w};
+    return 0 if $next && $next->isa('PPI::Token::Operator')
+        && $next->content !~ /^(?:\.|x)$/;
+    return 1 if $next && (
+        $next->isa('PPI::Token::Symbol')
+        or $next->isa('PPI::Token::Magic')
+        or $next->isa('PPI::Token::Quote::Single')
+        or $next->isa('PPI::Token::Quote::Double')
+        or $next->isa('PPI::Token::Quote::Literal')
+        or $next->isa('PPI::Token::Quote::Interpolate')
+        or $next->isa('PPI::Token::QuoteLike::Command')
+        or $next->isa('PPI::Token::QuoteLike::Readline')
+        or $next->isa('PPI::Token::Regexp::Match')
+        or $next->isa('PPI::Token::HereDoc')
+        or $next->isa('PPI::Token::Cast')
+        or $next->isa('PPI::Token::Number')
+        or $next->isa('PPI::Structure::Constructor')
+    );
+    return 0;
+}
+
+# Split the region after a function name into argument element lists.
+sub _collect_args {
+    my ($self, $els, $from) = @_;
+    return ([], $from) if $from > $#$els;
+    my $next = $els->[$from];
+    if ($next && $next->isa('PPI::Structure::List')) {
+        my @inner = $self->_structure_elements($next);
+        return ($self->_split_args(\@inner), $from + 1);
+    }
+    my @rest = @$els[$from .. $#$els];
+    return ($self->_split_args(\@rest), scalar @$els);
+}
+
+sub _split_args {
+    my ($self, $els) = @_;
+    my @args;
+    my @cur;
+    for my $el (_significant(@$els)) {
+        if ($el->isa('PPI::Token::Operator')
+            && ($el->content eq ',' or $el->content eq '=>')) {
+            push @args, [@cur];
+            @cur = ();
+            next;
+        }
+        push @cur, $el;
+    }
+    push @args, [@cur] if @cur;
+    return \@args;
+}
+
+sub _split_name {
+    my ($self, $word) = @_;
+    if ($word =~ /^(.*)::([^:]+)$/) {
+        return ($2, $1);
+    }
+    return ($word, undef);
+}
+
+sub _record_call {
+    my ($self, %a) = @_;
+
+    my $name = $a{name} // '';
+    my $is_method = $a{is_method} ? 1 : 0;
+    my $ns = $a{namespace};
+    my $args = $a{args} || [];
+
+    my $node = $self->_node($is_method ? 'MethodCall' : 'Call', $a{el},
+        parent => $a{parent},
+        name   => $name,
+        value  => $a{el} ? $self->_text($a{el}) : $name);
+
+    my ($line, $col) = $a{el} ? _line_col($a{el}) : (undef, undef);
+
+    my $call_id = $self->{db}->insert('calls', {
+        name       => $name,
+        qualified  => defined $ns ? "$ns\::$name" : $name,
+        namespace  => $ns,
+        node       => $node,
+        sub        => $a{ctx}{sub},
+        package    => $a{ctx}{pkg},
+        file       => $self->{file_id},
+        line       => $line,
+        col        => $col,
+        is_method  => $is_method,
+        invocant   => $a{invocant},
+        nargs      => scalar @$args,
+        is_builtin => $BUILTIN{$name} ? 1 : 0,
+    });
+    $self->{counts}{calls}++;
+
+    my @arg_infos;
+    my $pos = 0;
+    for my $arg_els (@$args) {
+        my $info = $self->_arg_region($arg_els, $node, $a{ctx});
+        push @arg_infos, $info;
+        my $arg_id = $self->{db}->insert('call_args', {
+            call         => $call_id,
+            position     => $pos,
+            node         => $info->{node},
+            value        => $info->{value} // $info->{node},
+            text         => $info->{text},
+            sanitized    => $info->{sanitized} ? 1 : 0,
+            source       => $info->{source},
+            nested_calls => join(',', @{ $info->{calls} }),
+        });
+        $self->_refs('arg', $arg_id, $info->{refs});
+        $pos++;
+    }
+
+    $self->_record_container_update($call_id, $name, \@arg_infos, $node, $line, $a{ctx});
+    $self->_record_option_values($name, \@arg_infos, $node, $line, $a{ctx});
+
+    return ($call_id, $node);
+}
+
+# GetOptions('file=s' => \$file) leaves the value in $file, which the call
+# graph alone cannot see: the argument is only a reference.  Model each
+# reference argument as an assignment from @ARGV so option values carry taint.
+our %OPTION_PARSER = map { $_ => 1 } qw(
+    GetOptions GetOptionsFromArray GetOptionsFromString
+    Getopt::Long::GetOptions Getopt::Long::GetOptionsFromArray
+    getopts getopt
+);
+
+sub _record_option_values {
+    my ($self, $name, $infos, $call_node, $line, $ctx) = @_;
+    return 0 unless $OPTION_PARSER{$name};
+
+    my $count = 0;
+    for my $info (@$infos) {
+        my $text = $info->{text} // '';
+        next unless $text =~ /^\s*\\\s*[\$\@\%]/;
+
+        my %seen;
+        for my $ref (@{ $info->{refs} || [] }) {
+            my $vid = ref $ref eq 'HASH' ? $ref->{var} : $ref;
+            next unless defined $vid;
+            next if $seen{$vid}++;
+
+            $self->{db}->insert('assignments', {
+                var          => $vid,
+                lhs_node     => $info->{node},
+                rhs_node     => $info->{node},
+                value        => $info->{node},
+                op           => 'getoptions',
+                sub          => $ctx->{sub},
+                file         => $self->{file_id},
+                line         => $line,
+                statement    => $call_node,
+                sanitized    => 0,
+                source       => 'command line arguments @ARGV',
+                nested_calls => '',
+            });
+            $self->{counts}{assignments}++;
+            $count++;
+        }
+    }
+    return $count;
+}
+
+# Like _region, but for one call argument.  Handles `my $fh` declarations in
+# argument position.
+sub _arg_region {
+    my ($self, $els, $parent, $ctx) = @_;
+
+    my @els = _significant(@$els);
+
+    # open(my $fh, ...) and other declarations in argument position.
+    if (@els >= 2
+        && $els[0]->isa('PPI::Token::Word')
+        && $els[0]->content =~ /^(?:my|our|local|state)$/
+        && $els[1]->isa('PPI::Token::Symbol')) {
+        my $type = $els[0]->content;
+        my $sym  = $els[1];
+        my ($vn, $vid) = $self->_declare_var($sym, $type, $parent, $ctx);
+        my ($op) = grep {
+            $els[$_]->isa('PPI::Token::Operator') && $els[$_]->content eq '='
+        } 2 .. $#els;
+        if (defined $op) {
+            my @rhs = @els[$op + 1 .. $#els];
+            my $r = $self->_region(\@rhs, $parent, $ctx);
+            return { %$r, node => $vn };
+        }
+        return { node => $vn, refs => [], calls => [], sanitized => 0,
+                 text => $self->_text($sym) };
+    }
+
+    return $self->_region(\@els, $parent, $ctx);
+}
+
+sub _synthetic_call {
+    my ($self, $name, $value_node, $parent, $ctx, %opt) = @_;
+    my $value_el = $opt{el};
+    my ($vline, $vcol) = $value_el ? _line_col($value_el) : (undef, undef);
+    my $call_id = $self->{db}->insert('calls', {
+        name      => $name,
+        qualified => $name,
+        node      => $parent,
+        sub       => $ctx->{sub},
+        package   => $ctx->{pkg},
+        file      => $self->{file_id},
+        line      => $opt{line} // $vline,
+        col       => $opt{col} // $vcol,
+        is_method => 0,
+        nargs     => 1,
+        is_builtin => 1,
+    });
+    my $arg_id = $self->{db}->insert('call_args', {
+        call     => $call_id,
+        position => 0,
+        node     => $value_node,
+        text     => $opt{text},
+        source   => $opt{source},
+        nested_calls => join(',', @{ $opt{calls} || [] }),
+    });
+    $self->_refs('arg', $arg_id, $opt{refs});
+    return $call_id;
+}
+
+# ---------------------------------------------------------------------------
+# Sources and sinks
+# ---------------------------------------------------------------------------
+
+# push/unshift append to a container: model them as assignments so taint
+# follows values into arrays and hashes.
+sub _record_container_update {
+    my ($self, $call_id, $name, $infos, $call_node, $line, $ctx) = @_;
+    return 0 unless $name eq 'push' or $name eq 'unshift';
+    return 0 unless @$infos >= 2;
+
+    my $first = $infos->[0];
+    my $text = $first->{text} // '';
+    return 0 unless $text =~ /^[\$\@\%][A-Za-z_]\w*$/;
+
+    my @refs;
+    my @calls;
+    for my $i (1 .. $#$infos) {
+        push @refs, @{ $infos->[$i]{refs} || [] };
+        push @calls, @{ $infos->[$i]{calls} || [] };
+    }
+
+    my $vid = $self->_vid($text, line => $line);
+    my $id = $self->{db}->insert('assignments', {
+        var         => $vid,
+        lhs_node    => $first->{node},
+        rhs_node    => $infos->[1]{node},
+        value       => $infos->[1]{value} // $infos->[1]{node},
+        op          => $name,
+        sub         => $ctx->{sub},
+        file        => $self->{file_id},
+        line        => $line,
+        statement   => $call_node,
+        sanitized   => 0,
+        nested_calls => join(',', @calls),
+    });
+    $self->_refs('assignment', $id, \@refs);
+    $self->_mark_assignment_calls($id, $vid, \@calls);
+    return 1;
+}
+
+# Record which assignment a call feeds, including calls nested inside the
+# call's own arguments ($token = int(rand(100)) marks both int() and rand()).
+sub _mark_assignment_calls {
+    my ($self, $assignment_id, $var_id, $call_ids, $depth) = @_;
+    $depth //= 0;
+    return 0 if $depth > 6;
+    for my $cid (@{ $call_ids || [] }) {
+        next unless defined $cid && length $cid;
+        $self->{db}->do(
+            'UPDATE calls SET assignment = ?, variable = ? WHERE id = ?',
+            $assignment_id, $var_id, $cid);
+        my $rows = $self->{db}->select_all(
+            'SELECT nested_calls FROM call_args WHERE call = ?', $cid);
+        my @inner = grep { length }
+            map { split /,/, ($_->{nested_calls} // '') } @$rows;
+        $self->_mark_assignment_calls($assignment_id, $var_id, \@inner, $depth + 1)
+            if @inner;
+    }
+    return 1;
+}
+
+sub _arg_text {
+    my ($self, $call_id, $position) = @_;
+    my $row = $self->{db}->select_row(
+        'SELECT text FROM call_args WHERE call = ? AND position = ?',
+        $call_id, $position);
+    return $row ? $row->{text} : undef;
+}
+
+sub _record_source {
+    my ($self, $node, $kind, $description, $var, $ctx) = @_;
+    my $line = $self->{db}->node_line($node);
+    $self->{db}->insert('taint_sources', {
+        node => $node, kind => $kind, description => $description,
+        var => $var, file => $self->{file_id}, line => $line,
+    });
+    $self->{counts}{sources}++;
+    return 1;
+}
+
+sub _record_source_var {
+    my ($self, $vid, $node, $el, $ctx) = @_;
+    my $name = $el->content // '';
+    if ($name =~ /^(?:\$ENV|%ENV)$/) {
+        $self->_record_source($node, 'environment',
+            'environment variable %ENV', $vid, $ctx);
+    }
+    elsif ($name =~ /^(?:\@ARGV|\$ARGV)$/) {
+        $self->_record_source($node, 'argv',
+            'command line arguments @ARGV', $vid, $ctx);
+    }
+    return 1;
+}
+
+sub _source_for_call {
+    my ($self, $cid, $cnode, $name, $invocant, $ctx) = @_;
+
+    my $desc;
+    if (exists $SOURCE_CALL{$name}) {
+        # $self->param is an attribute accessor, not user input.
+        if ($invocant && $invocant->isa('PPI::Token::Symbol')
+            && $invocant->content =~ /^\$(?:self|class)$/) {
+            return 0;
+        }
+        $desc = $SOURCE_CALL{$name};
+    }
+    elsif ($name eq 'readline') {
+        $desc = 'file handle input';
+    }
+    elsif ($name eq 'shift' && !$ctx->{sub}) {
+        $desc = 'command line arguments @ARGV';
+    }
+    else {
+        return 0;
+    }
+
+    my $row = $self->{db}->select_row('SELECT line FROM calls WHERE id = ?', $cid);
+    my $line = $row ? $row->{line} : undef;
+    $self->{db}->insert('taint_sources', {
+        node => $cnode, kind => 'call', description => $desc,
+        file => $self->{file_id}, line => $line,
+    });
+    $self->{counts}{sources}++;
+    return 1;
+}
+
+sub _sinks_for_call {
+    my ($self, $cid, $cnode, $name, $is_method, $args, $ctx) = @_;
+
+    my $nargs = scalar @$args;
+    my @specs;
+
+    if ($name eq 'open') {
+        # open($fh, $path) treats $path as a shell command when it contains a
+        # pipe; open($fh, $mode, $path) is safe from the shell but can still
+        # traverse directories.
+        push @specs, { args => [1], kind => 'CommandInjection',
+                       description => 'two-argument open() mode/path is passed to the shell' }
+            if $nargs <= 2;
+        push @specs, { args => [ $nargs >= 3 ? 2 : 1 ], kind => 'PathTraversal',
+                       description => 'file path opened from untrusted data' }
+            if $nargs >= 2;
+    }
+
+    for my $spec (@SINKS) {
+        my ($sname, $opt) = @$spec;
+        next unless $sname eq $name;
+        next if defined $opt->{method} && $opt->{method} != $is_method;
+        push @specs, { %$opt, description => "$sname() is a $opt->{kind} sink" };
+    }
+
+    return 0 unless @specs;
+
+    my $arg_node_for = sub {
+        my ($pos) = @_;
+        return $cnode if $pos >= $nargs;
+        my $row = $self->{db}->select_row(
+            'SELECT id, node FROM call_args WHERE call = ? AND position = ?',
+            $cid, $pos);
+        return $row && $row->{node} ? $row->{node} : $cnode;
+    };
+
+    my $seen = {};
+    for my $spec (@specs) {
+        my @positions;
+        if ($spec->{args} eq 'all') {
+            @positions = (0 .. ($nargs ? $nargs - 1 : 0));
+        }
+        elsif ($spec->{args} eq 'command') {
+            # system() and exec() only invoke a shell with a single argument
+            # (or with an explicit shell as the program).
+            @positions = (0);
+            if ($nargs >= 3) {
+                my $prog = $self->_arg_text($cid, 0);
+                push @positions, 2
+                    if defined $prog && $prog =~ /\b(?:ba|z|k|c|da)?sh\b/;
+            }
+        }
+        else {
+            @positions = @{ $spec->{args} };
+        }
+        for my $pos (@positions) {
+            next unless defined $pos;
+            next if $seen->{ $spec->{kind} . ':' . $pos }++;
+            my $node = $arg_node_for->($pos);
+            my $line = $self->{db}->node_line($node);
+            $self->{db}->insert('taint_sinks', {
+                node        => $node,
+                kind        => $spec->{kind},
+                description => $spec->{description},
+                arg_index   => $pos,
+                call        => $cid,
+                file        => $self->{file_id},
+                line        => $line,
+            });
+            $self->{counts}{sinks}++;
+        }
+    }
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Strings, regexes and heredocs
+# ---------------------------------------------------------------------------
+
+sub _string_token {
+    my ($self, $el, $parent, $ctx) = @_;
+
+    my $kind = 'String';
+    $kind = 'Command' if $el->isa('PPI::Token::QuoteLike::Command')
+        or $el->isa('PPI::Token::QuoteLike::Backtick');
+    $kind = 'Heredoc' if $el->isa('PPI::Token::HereDoc');
+
+    my ($quote, $body) = ('', '');
+    if ($el->isa('PPI::Token::HereDoc')) {
+        my @hd = eval { $el->heredoc };
+        $body = join('', @hd);
+        $quote = 'heredoc';
+    }
+    else {
+        my $parts = _literal_parts($el->content);
+        $quote = $parts->{prefix} . $parts->{delim};
+        $body  = $parts->{body};
+    }
+
+    my $interpolates = ($quote eq 'heredoc')
+        || (!$el->isa('PPI::Token::Quote::Single')
+            && !$el->isa('PPI::Token::Quote::Literal')
+            && !$el->isa('PPI::Token::QuoteLike::Words'));
+
+    my ($line, $col) = _line_col($el);
+    my $node = $self->_node($kind . 'Literal', $el, parent => $parent,
+        value => $body);
+    $self->{db}->insert('literals', {
+        kind => lc $kind, value => substr($body, 0, 400),
+        file => $self->{file_id}, line => $line, node => $node,
+    });
+
+    my $string_id = $self->{db}->insert('strings', {
+        node => $node, quote => $quote, value => substr($body, 0, 400),
+        interpolates => $interpolates ? 1 : 0,
+        file => $self->{file_id}, line => $line,
+    });
+    $self->{counts}{strings}++;
+
+    my @refs;
+    my @calls;
+    if ($interpolates) {
+        my @parts = @{ CodeQL4Perl::Interpolate::scan($body,
+            line => $kind eq 'Heredoc' ? $line + 1 : $line,
+            col  => 1) };
+        for my $part (@parts) {
+            next unless $part->{type} eq 'var';
+            my $vid = $self->_vid($part->{name}, line => $part->{line});
+            my $inode = $self->_node('Interpolation', undef, parent => $node,
+                name  => $part->{name},
+                value => $part->{text},
+                line  => $part->{line},
+                col   => $part->{col});
+            $self->{db}->insert('interpolations', {
+                string => $string_id, var => $vid, handle => $part->{handle},
+                offset => $part->{offset}, line => $part->{line},
+                col => $part->{col}, node => $inode,
+            });
+            $self->_var_access($vid, $inode, undef, $ctx, $part->{handle}, 'read',
+                $part->{line}, $part->{col});
+            push @refs, { var => $vid, node => $inode, kind => 'interpolation' };
+            if ($part->{name} =~ /^(?:\$ENV|%ENV|\@ARGV|\$ARGV)$/) {
+                $self->_record_source($inode, 'environment',
+                    'environment variable %ENV', $vid, $ctx);
+            }
+        }
+    }
+
+    # Backticks and qx are shell command execution.
+    if ($kind eq 'Command') {
+        my $cid = $self->_synthetic_call('qx', $node, $parent, $ctx,
+            text => substr($body, 0, 60), line => $line, col => $col,
+            refs => \@refs);
+        push @calls, $cid;
+        $self->_sinks_for_call($cid, $node, 'qx', 0,
+            [ [ $el ] ], $ctx);
+    }
+
+    return { node => $node, refs => \@refs, calls => \@calls };
+}
+
+sub _regex_token {
+    my ($self, $el, $parent, $ctx, $els, $i) = @_;
+
+    my $parts = _literal_parts($el->content);
+    my $prefix = $parts->{prefix};
+    my $body = $parts->{body};
+    my ($line, $col) = _line_col($el);
+
+    my $node = $self->_node('RegexLiteral', $el, parent => $parent,
+        value => $body);
+    $self->{db}->insert('literals', {
+        kind => 'regex', value => substr($body, 0, 400),
+        file => $self->{file_id}, line => $line, node => $node,
+    });
+    $self->{counts}{regexes}++;
+
+    my $string_id = $self->{db}->insert('strings', {
+        node => $node, quote => $prefix . $parts->{delim},
+        value => substr($body, 0, 400), interpolates => 1,
+        file => $self->{file_id}, line => $line,
+    });
+
+    my @refs;
+    my @calls;
+    my @parts = @{ CodeQL4Perl::Interpolate::scan($body, line => $line, col => 1) };
+    for my $part (@parts) {
+        next unless $part->{type} eq 'var';
+        my $vid = $self->_vid($part->{name}, line => $part->{line});
+        my $inode = $self->_node('Interpolation', undef, parent => $node,
+            name  => $part->{name},
+            value => $part->{text},
+            line  => $part->{line},
+            col   => $part->{col});
+        $self->{db}->insert('interpolations', {
+            string => $string_id, var => $vid, handle => $part->{handle},
+            offset => $part->{offset}, line => $part->{line},
+            col => $part->{col}, node => $inode,
+        });
+        $self->_var_access($vid, $inode, undef, $ctx, $part->{handle}, 'read',
+            $part->{line}, $part->{col});
+        push @refs, { var => $vid, node => $inode, kind => 'interpolation' };
+    }
+
+    # qr// compiles a pattern, possibly from untrusted input.
+    if ($prefix eq 'qr') {
+        my $cid = $self->_synthetic_call('qr', $node, $parent, $ctx,
+            text => substr($body, 0, 60), line => $line, col => $col,
+            refs => \@refs);
+        push @calls, $cid;
+        $self->_sinks_for_call($cid, $node, 'qr', 0, [ [ $el ] ], $ctx);
+    }
+
+    # A restrictive anchored check validates the variable it matches against:
+    #   if ($name =~ /^[A-Za-z0-9_-]+$/) { ... }
+    my $sanitized = 0;
+    if (($prefix eq '' or $prefix eq 'm') && _is_validating_pattern($body)) {
+        my $target = _match_target($els, $i);
+        if ($target && $target->isa('PPI::Token::Symbol')) {
+            my $vid = $self->_vid($target->content, line => $line);
+            $self->{db}->insert('sanitized_vars', {
+                var => $vid, file => $self->{file_id}, line => $line,
+                node => $node, reason => 'anchored pattern match',
+            });
+            $sanitized = 1;
+        }
+    }
+
+    return { node => $node, refs => \@refs, calls => \@calls, sanitized => $sanitized };
+}
+
+sub _is_validating_pattern {
+    my ($body) = @_;
+    return 0 unless defined $body;
+    return 0 unless $body =~ /^\^(?:\[[^\]]+\]|\\d|\\w|\\S|\\A)(?:[+*?]|\{1,\d*\})?\$$/
+        or $body =~ /^\^\[[^\]]+\]\{?\d*,?\d*\}?\$$/;
+    # A pattern with alternation or a wildcard is not a validation.
+    return 0 if $body =~ /\|/;
+    return 0 if $body =~ /\[\s*\^/;
+    return 0 if $body =~ /\.\*/;
+    return 1;
+}
+
+# The variable a match applies to: $x =~ /re/ or $x =~ m{re}.
+sub _match_target {
+    my ($els, $i) = @_;
+    return undef if $i < 2;
+    my $op = $els->[$i - 1];
+    return undef unless $op && $op->isa('PPI::Token::Operator')
+        && $op->content =~ /^=~$/;
+    my $target = $els->[$i - 2];
+    return $target if $target && $target->isa('PPI::Token::Symbol');
+    return undef;
+}
+
+# Split a literal token into prefix (q/qq/qr/m/s/tr), delimiter and body.
+sub _literal_parts {
+    my ($content) = @_;
+    my %pair = ('(' => ')', '[' => ']', '{' => '}', '<' => '>');
+
+    my $prefix = '';
+    if ($content =~ /^(q|qq|qw|qx|qr|m|s|tr|y)(?=[^\w])/) {
+        $prefix = $1;
+        $content = substr($content, length $prefix);
+    }
+
+    my $delim = substr($content, 0, 1);
+    my $close = $pair{$delim} // $delim;
+    my ($body, $rest) = _take_delimited(substr($content, 1), $delim, $close);
+    $body = '' unless defined $body;
+
+    # s/// and tr/// have a second delimited section.
+    if (($prefix eq 's' or $prefix eq 'tr' or $prefix eq 'y') && defined $rest) {
+        my ($body2) = _take_delimited($rest, $delim, $close);
+        $body .= $delim . ($body2 // '') if defined $body2;
+    }
+
+    return { prefix => $prefix, delim => $delim, body => $body };
+}
+
+sub _take_delimited {
+    my ($text, $open, $close) = @_;
+    my $depth = 0;
+    my $body = '';
+    for (my $i = 0; $i < length $text; $i++) {
+        my $ch = substr($text, $i, 1);
+        if ($ch eq '\\') {
+            $body .= substr($text, $i, 2);
+            $i++;
+            next;
+        }
+        if ($open ne $close && $ch eq $open) { $depth++ }
+        if ($ch eq $close) {
+            if ($depth == 0) {
+                return ($body, substr($text, $i + 1));
+            }
+            $depth--;
+        }
+        $body .= $ch;
+    }
+    return ($body, undef);
+}
+
+# ---------------------------------------------------------------------------
+# Variable access bookkeeping
+# ---------------------------------------------------------------------------
+
+# The id of a variable at this point in the file.  Lexical declarations in
+# enclosing blocks win, innermost first; otherwise the name is a package
+# variable belonging to the file (and package).  `package_only` forces that
+# second behaviour, for `our` and `local`.
+sub _vid {
+    my ($self, $name, %opt) = @_;
+    my $line = $opt{line};
+
+    unless ($opt{package_only} || _is_global_name($name)) {
+        for my $scope (reverse @{ $self->{scopes} || [] }) {
+            my $entry = $scope->{vars}{$name} or next;
+            next if defined $line && defined $entry->{line} && $entry->{line} > $line;
+            # `our $x` aliases the current package's $x only: after a
+            # `package Bar;` the same name is $Bar::x, a different variable.
+            # Lexicals carry no package and stay visible across package lines.
+            next if defined $entry->{pkg}
+                && $entry->{pkg} ne ($self->{pkg} // 'main');
+            return $entry->{var};
+        }
+    }
+
+    my $file_node = $self->{scopes}[0]{node} // 0;
+    return $self->{db}->variable_id($name,
+        file    => $self->{file_id},
+        package => $self->{pkg},
+        scope   => $file_node,
+        kind    => 'package');
+}
+
+# Punctuation variables ($_, $1, $!, $^W) and package globals such as %ENV are
+# never lexicals, so they always resolve at file scope.
+sub _is_global_name {
+    my ($name) = @_;
+    return 1 if $name =~ /^[\$\@\%\*]\W/;
+    return 1 if $name =~ /::/;
+    return 0;
+}
+
+sub _var_ref {
+    my ($self, $sym, $parent, $ctx, $handle, $mode) = @_;
+    my $name = eval { $sym->content } // '';
+    my ($line, $col) = _line_col($sym);
+
+    my $node = $self->_node('Variable', $sym,
+        parent => $parent, name => $name,
+        value => $name . (defined $handle ? $handle : ''),
+        line => $line, col => $col);
+    my $vid = $self->_vid($name, line => $line);
+    $self->_var_access($vid, $node, $sym, $ctx, $handle, $mode, $line, $col);
+    return ($node, $vid);
+}
+
+sub _var_access {
+    my ($self, $vid, $node, $sym, $ctx, $handle, $mode, $line, $col) = @_;
+    ($line, $col) = _line_col($sym) if !defined $line && $sym;
+    $self->{db}->insert('var_accesses', {
+        var => $vid, node => $node, sub => $ctx->{sub},
+        file => $self->{file_id}, line => $line, col => $col,
+        mode => $mode, handle => $handle,
+    });
+    $self->{counts}{var_accesses}++;
+    return 1;
+}
+
+sub _refs {
+    my ($self, $owner_kind, $owner_id, $refs) = @_;
+    my %seen;
+    for my $ref (@{ $refs || [] }) {
+        my ($vid, $node, $kind) = ref $ref eq 'HASH'
+            ? ($ref->{var}, $ref->{node}, $ref->{kind} // 'variable')
+            : ($ref, undef, 'variable');
+        next unless defined $vid;
+        next if $seen{ join(':', $vid, defined $node ? $node : '', $kind) }++;
+        $self->{db}->insert('expr_refs', {
+            owner_kind => $owner_kind, owner_id => $owner_id, var => $vid,
+            node => $node, kind => $kind,
+        });
+    }
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Finish
+# ---------------------------------------------------------------------------
+
+sub _finish {
+    my ($self) = @_;
+    my $db = $self->{db};
+    my $c = $self->{counts};
+    for my $pair (
+        [files => $c->{files} // 0],
+        [lines => $c->{lines} // 0],
+        [nodes => $c->{nodes} // 0],
+        [subs => $c->{subs} // 0],
+        [calls => $c->{calls} // 0],
+        [strings => $c->{strings} // 0],
+        [regexes => $c->{regexes} // 0],
+        [assignments => $c->{assignments} // 0],
+        [varAccesses => $c->{var_accesses} // 0],
+        [sources => $c->{sources} // 0],
+        [sinks => $c->{sinks} // 0],
+        [parseFailures => $c->{parse_failures} // 0],
+        [includes => $c->{includes} // 0],
+    ) {
+        $db->set_metric($pair->[0], $pair->[1]);
+    }
+    return 1;
+}
+
+# ---------------------------------------------------------------------------
+# Utilities
+# ---------------------------------------------------------------------------
+
+sub _find_assign_op {
+    my ($els) = @_;
+    for my $i (0 .. $#$els) {
+        my $el = $els->[$i];
+        next unless $el->isa('PPI::Token::Operator');
+        return $i if $ASSIGN_OP{ $el->content };
+    }
+    return undef;
+}
+
+sub _slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or return undef;
+    binmode $fh;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text;
+}
+
+sub _relative {
+    my ($path, $root) = @_;
+    return $path unless defined $root && length $root;
+    my $p = File::Spec->rel2abs($path);
+    my $r = File::Spec->rel2abs($root);
+    $r .= '/' unless $r =~ m{/$};
+    if (index($p, $r) == 0) {
+        return substr($p, length $r);
+    }
+    return $path;
+}
+
+1;

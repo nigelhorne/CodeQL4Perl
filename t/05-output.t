@@ -58,7 +58,7 @@ is($json->{queries}[0]{paths}[0][-1]{step}, 'sink', 'the json path ends at the s
 my $sarif_text = CodeQL4Perl::Output->format('sarif', $results);
 my $sarif = JSON::PP->new->decode($sarif_text);
 is($sarif->{version}, '2.1.0', 'sarif version');
-is(scalar @{ $sarif->{runs} }, 1, 'one run per query');
+is(scalar @{ $sarif->{runs} }, 1, 'a single run holds every query');
 my $run = $sarif->{runs}[0];
 is($run->{tool}{driver}{name}, 'CodeQL4Perl', 'sarif driver name');
 is($run->{tool}{driver}{rules}[0]{id}, 'perl/command-injection', 'sarif rule id');
@@ -76,6 +76,24 @@ cmp_ok($region->{endLine}, '>=', $region->{startLine}, 'sarif end line is after 
 like($sres->{locations}[0]{physicalLocation}{artifactLocation}{uri}, qr/vulnerable/,
     'sarif artifact uri is the source path');
 ok($sres->{partialFingerprints}{'codeql4perl/v1'}, 'sarif result has a fingerprint');
+ok($sres->{partialFingerprints}{'primaryLocationLineHash'},
+    'sarif result has the fingerprint name code scanning tracks');
+is($sres->{ruleIndex}, 0, 'sarif result points at its rule');
+
+# Code scanning rejects a file whose runs share a tool and category, so all
+# queries share one run and each result points at its own rule.
+my $spare = {
+    %$result,
+    meta         => { %{ $result->{meta} }, id => 'perl/spare-query' },
+    rows         => [],
+    fingerprints => undef,
+};
+my $merged = JSON::PP->new->decode(
+    CodeQL4Perl::Output->format('sarif', [$result, $spare]));
+is(scalar @{ $merged->{runs} }, 1, 'two queries still produce one run');
+is_deeply([ map { $_->{id} } @{ $merged->{runs}[0]{tool}{driver}{rules} } ],
+    ['perl/command-injection', 'perl/spare-query'], 'every query is a rule in that run');
+is($merged->{runs}[0]{results}[0]{ruleIndex}, 0, 'the first query keeps ruleIndex 0');
 
 # --- sarif code flows --------------------------------------------------
 ok($sres->{codeFlows}, 'a path-problem result carries codeFlows');

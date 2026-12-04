@@ -292,7 +292,12 @@ sub sarif {
     my ($class, $results, %opt) = @_;
     $class->attach_fingerprints($results);
 
-    my @runs;
+    # One run holds every query's findings.  Code scanning rejects a file
+    # whose runs share a tool and category, and a run is meant to be one
+    # invocation of the analysis tool: the rules array lists each query and
+    # each result's ruleIndex points at its query.
+    my @rules;
+    my @sarif_results;
     for my $result (@$results) {
         my $meta = $result->{meta};
         # Metric and table queries describe the database; they are not
@@ -324,7 +329,9 @@ sub sarif {
             relationships        => [],
         };
 
-        my @sarif_results;
+        my $rule_index = scalar @rules;
+        push @rules, $rule;
+
         my $paths = $result->{paths} || [];
         for my $index (0 .. $#{ $result->{rows} }) {
             my $row = $result->{rows}[$index];
@@ -332,7 +339,7 @@ sub sarif {
             my $message = message_for($row);
             my %entry = (
                 ruleId  => $meta->{id},
-                ruleIndex => 0,
+                ruleIndex => $rule_index,
                 level   => $level,
                 message => { text => $message },
             );
@@ -365,33 +372,35 @@ sub sarif {
                     threadFlows => [{ locations => \@steps }],
                 }];
             }
+            # Code scanning only tracks results by primaryLocationLineHash,
+            # so the same line-independent fingerprint is published under that
+            # name as well as our own key, which --baseline reads back.
+            my $fingerprint = $result->{fingerprints}[$index];
             $entry{partialFingerprints} = {
-                'codeql4perl/v1' => $result->{fingerprints}[$index],
+                'codeql4perl/v1'          => $fingerprint,
+                'primaryLocationLineHash' => "$fingerprint:1",
             };
             push @sarif_results, \%entry;
         }
-
-        push @runs, {
-            tool => {
-                driver => {
-                    name           => 'CodeQL4Perl',
-                    version        => $CodeQL4Perl::VERSION,
-                    semanticVersion => $CodeQL4Perl::VERSION,
-                    informationUri => 'https://codeql.github.com/',
-                    rules          => [$rule],
-                },
-            },
-            invocations => [{
-                executionSuccessful => JSON::PP::true,
-                toolExecutionNotifications => [],
-            }],
-            results       => \@sarif_results,
-            columnKind    => 'unicodeCodePoints',
-            originalUriBaseIds => {
-                '%SRCROOT%' => { uri => 'file:///' },
-            },
-        };
     }
+
+    my @runs = ({
+        tool => {
+            driver => {
+                name           => 'CodeQL4Perl',
+                version        => $CodeQL4Perl::VERSION,
+                semanticVersion => $CodeQL4Perl::VERSION,
+                informationUri => 'https://codeql.github.com/',
+                rules          => \@rules,
+            },
+        },
+        invocations => [{
+            executionSuccessful => JSON::PP::true,
+            toolExecutionNotifications => [],
+        }],
+        results       => \@sarif_results,
+        columnKind    => 'unicodeCodePoints',
+    });
 
     my $payload = {
         '$schema' => 'https://json.schemastore.org/sarif-2.1.0.json',
@@ -404,10 +413,12 @@ sub sarif {
 
 sub _physical {
     my ($cell) = @_;
+    # Code scanning reads a plain relative URI as a path in the repository,
+    # so no uriBaseId is emitted; a base of file:/// would leave the location
+    # pointing outside the checkout instead of at t/edge_cases.t.
     return {
         artifactLocation => {
-            uri       => $cell->{file},
-            uriBaseId => '%SRCROOT%',
+            uri => $cell->{file},
         },
         region => {
             startLine   => $cell->{line} // 1,

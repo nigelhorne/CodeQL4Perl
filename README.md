@@ -84,6 +84,113 @@ Found 20 result(s) in 2 file(s) from 11 query/queries.
 The format is `file:line:column: severity: message [query-id]`, so it works
 directly with compilers' error parsers and editor quickfix lists.
 
+## Using it in another repository
+
+CodeQL4Perl is a plain Perl program, not a CPAN distribution: `bin/codeql4perl`
+adds its own `lib/` through `FindBin`, so a checkout can be run from any
+working directory. Clone it next to the project you want to analyse (or add
+it as a submodule), install its dependencies, and point `--source-root` at
+that project:
+
+```sh
+cpanm PPI DBI DBD::SQLite
+
+git clone https://github.com/<owner>/CodeQL4Perl.git ~/CodeQL4Perl
+cd ~/my-perl-project
+~/CodeQL4Perl/bin/codeql4perl database create /tmp/my-perl-db --source-root .
+~/CodeQL4Perl/bin/codeql4perl database analyze /tmp/my-perl-db --format sarif -o results.sarif
+```
+
+Paths in the results (and in SARIF) are relative to `--source-root`, so use
+the repository root as the source root when the SARIF will be uploaded to
+GitHub code scanning.
+
+### GitHub Actions
+
+The workflow below analyses the repository on every push and pull request and
+uploads the SARIF to the **Security → Code scanning** tab. It checks out
+CodeQL4Perl into `.codeql4perl` next to the project, pins it by commit so the
+analyser version is reproducible, and keeps the fact database out of the
+workspace with `$RUNNER_TEMP`.
+
+```yaml
+name: Perl security analysis
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  codeql4perl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out CodeQL4Perl
+        uses: actions/checkout@v4
+        with:
+          repository: <owner>/CodeQL4Perl
+          path: .codeql4perl
+          ref: <commit-sha>        # pin the analyser version
+
+      - name: Set up Perl
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl: '5.38'
+
+      - name: Install dependencies
+        run: cpanm --notest PPI DBI DBD::SQLite
+
+      - name: Extract facts
+        run: >-
+          perl .codeql4perl/bin/codeql4perl database create "$RUNNER_TEMP/perl-db"
+          --source-root . --overwrite --exclude '/(?:vendor|xt)/'
+
+      - name: Run the security queries
+        run: >-
+          perl .codeql4perl/bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"
+          --format sarif -o results.sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: codeql4perl
+```
+
+`--include` and `--exclude` are regular expressions matched against the
+absolute file path, so `--exclude '/vendor/'` skips a vendored tree and
+`--include '/lib/'` restricts the analysis to `lib/`. `.git`, `blib`, `local`,
+`node_modules`, `_build` and similar build directories are always skipped.
+
+To fail the job when something is found, add `--fail-on-findings` to the
+analysis step and give the upload step `if: always()` so the SARIF is still
+published:
+
+```yaml
+      - name: Run the security queries
+        run: >-
+          perl .codeql4perl/bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"
+          --format sarif -o results.sarif --fail-on-findings
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: codeql4perl
+```
+
+Private repositories need GitHub Advanced Security for code scanning; public
+repositories can upload SARIF for free. Without code scanning the same
+commands work in any CI: install the dependencies, run `database create` and
+`database analyze`, and keep the text, CSV, JSON or SARIF output as a build
+artifact.
+
 ## Commands
 
 ```

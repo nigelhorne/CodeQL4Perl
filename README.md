@@ -576,7 +576,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-320 assertions across twenty-five files: the interpolation scanner, the extractor's
+326 assertions across twenty-six files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -596,12 +596,12 @@ methods reached through `new` and `bless` objects, an object built in one file
 dispatching its method after being passed to a helper in another (with two
 classes defining that method), a method call first matched by a same-named sub
 in the caller's package that moves to the class method once the class is known,
-a parameter with two classes following the first call site in source order, a
-sink eight call hops from its source still being reached while a
-shallower depth limit loses it, a chain one hop past the limit staying
-unreported until the limit is raised, a method result not inheriting its
-receiver's taint and a method name not matching an unrelated same-named sub,
-SARIF
+a parameter with two classes following the first call site in source order even
+when the call ids run the opposite way, a sink eight call hops from its source
+still being reached while a shallower depth limit loses it, a chain one hop
+past the limit staying unreported until the limit is raised, a method result
+not inheriting its receiver's taint and a method name not matching an unrelated
+same-named sub, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 

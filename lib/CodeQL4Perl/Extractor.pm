@@ -928,6 +928,9 @@ sub _region {
 
     my $i = 0;
     my ($prev, $prev_node) = (undef, undef);
+    # The expression to the left of `->`, so a method call records its
+    # invocant rather than the arrow operator.
+    my $invocant_node;
 
     while ($i < @els) {
         my $el = $els[$i];
@@ -949,7 +952,7 @@ sub _region {
                     name      => $name,
                     namespace => $ns,
                     is_method => 1,
-                    invocant  => $prev_node,
+                    invocant  => $invocant_node,
                     args      => $args,
                     parent    => $node,
                     el        => $el,
@@ -959,6 +962,7 @@ sub _region {
                 $info->{value} //= $cnode;
                 $self->_source_for_call($cid, $cnode, $name, $prev, $ctx);
                 $self->_sinks_for_call($cid, $cnode, $name, 1, $args, $ctx);
+                $invocant_node = undef;
                 $i = $next_i;
                 ($prev, $prev_node) = ($el, $cnode);
                 next;
@@ -1166,6 +1170,7 @@ sub _region {
         if ($el->isa('PPI::Token::Operator')) {
             my $op = $el->content;
             my $onode = $self->_node('Operator', $el, parent => $node, value => $op);
+            $invocant_node = $prev_node if $op eq '->';
             $i++;
             ($prev, $prev_node) = ($el, $onode);
             next;

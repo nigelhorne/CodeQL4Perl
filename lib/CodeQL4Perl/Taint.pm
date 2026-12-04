@@ -215,7 +215,7 @@ sub _load {
     $self->{calls} = {};
     for my $row (@{ $db->select_all(
         'SELECT id, name, node, sub, file, package, is_method, is_builtin,
-                nargs, assignment, variable
+                invocant, nargs, assignment, variable
          FROM calls') }) {
         $self->{calls}{ $row->{id} } = { %$row, args => {} };
     }
@@ -249,6 +249,11 @@ sub _load {
          FROM assignments') }) {
         push @{ $self->{assign_by_var}{ $row->{var} } }, $row;
         $self->{assignments}{ $row->{id} } = $row;
+    }
+
+    for my $row (@{ $db->select_all(
+        'SELECT node, var FROM var_accesses WHERE node IS NOT NULL') }) {
+        $self->{var_by_node}{ $row->{node} } = $row->{var};
     }
 
     for my $row (@{ $db->select_all(
@@ -306,7 +311,71 @@ sub _load {
             if defined $row->{name} && length $row->{name};
     }
 
+    # The class of an object, when it is visible from the assignment that made
+    # it: `my $obj = Class->new(...)` or `my $obj = bless {...}, 'Class'`.
+    for my $assignment (values %{ $self->{assignments} }) {
+        my $class = $self->_assigned_class($assignment);
+        next unless defined $class;
+        push @{ $self->{classes_by_var}{ $assignment->{var} } }, {
+            class => $class,
+            line  => $assignment->{line} // 0,
+            sub   => $assignment->{sub},
+            id    => $assignment->{id},
+        };
+    }
+
     return 1;
+}
+
+# The class name an assignment gives its variable, if it uses one of the two
+# simple construction forms.
+sub _assigned_class {
+    my ($self, $assignment) = @_;
+    my $text = $self->{db}->node_text($assignment->{rhs_node});
+    return $1 if $text =~ /^\s*([A-Za-z_]\w*(?:::\w+)*)\s*->\s*new\b/;
+
+    return undef unless $text =~ /^\s*bless\b/;
+
+    # bless is not always recorded as a call, so read its class argument from
+    # the recorded call when available and from the expression text otherwise.
+    for my $cid (split /,/, $assignment->{nested_calls} // '') {
+        my $call = $self->{calls}{$cid} or next;
+        next unless ($call->{name} // '') eq 'bless';
+        my $arg = $call->{args}{1} or next;
+        my $class = $self->_class_name($arg->{text}, $call->{package});
+        return $class if defined $class;
+    }
+    if ($text =~ /,\s*([A-Za-z_]\w*(?:::\w+)*|'[^']*'|"[^"]*"|__PACKAGE__)\s*;?\s*$/) {
+        my $package = $self->{subs}{ $assignment->{sub} }
+            ? $self->{subs}{ $assignment->{sub} }{package} : undef;
+        return $self->_class_name($1, $package);
+    }
+    return undef;
+}
+
+sub _class_name {
+    my ($self, $text, $package) = @_;
+    return undef unless defined $text;
+    $text =~ s/^\s+|\s+$//g;
+    return undef unless length $text;
+    return $package // 'main' if $text eq '__PACKAGE__';
+    return $2 if $text =~ /^(['"])([A-Za-z_]\w*(?:::\w+)*)\1$/;
+    return $text if $text =~ /^[A-Za-z_]\w*(?:::\w+)*$/;
+    return undef;
+}
+
+# The class of the object in a method call's invocant variable, using the most
+# recent construction before the call in the same subroutine.
+sub _class_of {
+    my ($self, $vid, $call) = @_;
+    my $list = $self->{classes_by_var}{$vid} or return undef;
+    my @same = grep {
+        defined $call->{sub} && defined $_->{sub} && $_->{sub} == $call->{sub}
+            && $_->{line} <= ($call->{line} // 0)
+    } @$list;
+    my @pool = @same ? @same : @$list;
+    my ($latest) = sort { $b->{line} <=> $a->{line} || $b->{id} <=> $a->{id} } @pool;
+    return $latest ? $latest->{class} : undef;
 }
 
 sub _resolve_calls {
@@ -325,6 +394,19 @@ sub _resolve_sub {
     my ($self, $call) = @_;
     my $name = $call->{name};
     return undef unless defined $name && length $name;
+
+    # `$obj->method` where $obj was built as `Class->new` or `bless ..., Class`.
+    # This comes before the builtin check: a method may share a name with a
+    # builtin (write, select, open) and still be the class's own sub.
+    if ($call->{is_method} && defined $call->{invocant}) {
+        my $vid = $self->{var_by_node}{ $call->{invocant} };
+        my $class = defined $vid ? $self->_class_of($vid, $call) : undef;
+        if (defined $class) {
+            my $q = $class . '::' . $name;
+            return $self->{sub_by_qname}{$q} if exists $self->{sub_by_qname}{$q};
+        }
+    }
+
     return undef if $call->{is_builtin};
 
     if (defined $call->{namespace} && length $call->{namespace}) {

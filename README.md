@@ -351,7 +351,9 @@ A work-list dataflow over the extracted facts:
 * **Cross-file calls**: a call to a name imported with `use Module qw(name)`
   resolves to that module's subroutine, even when another module in the tree
   defines the same name, and `Module::sub(...)` resolves to the
-  package-qualified subroutine. Taint therefore flows through helpers in
+  package-qualified subroutine. An object built as `Class->new(...)` or
+  `bless {...}, 'Class'` remembers its class, so `$obj->method(...)` resolves
+  to `Class::method`. Taint therefore flows through helpers and methods in
   other files of the same database, and a finding is reported at the sink
   inside the helper.
 
@@ -536,8 +538,10 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   imports and package-qualified `Module::sub(...)` calls resolve to another
   file; an import belongs to the package that made it, so two packages in one
   file may import a same-named helper from different modules. A module's
-  default `@EXPORT` list is not consulted, and methods are not dispatched by
-  class.
+  default `@EXPORT` list is not consulted. Method calls are dispatched only
+  for classes visible from a simple `Class->new(...)` or `bless {...}, 'Class'`
+  assignment; inheritance, `$class->new`, and objects built in one file and
+  used in another are not followed.
 * **Dynamic Perl is out of reach.** Symbolic references, `eval` of computed
   code, tied variables, `AUTOLOAD`, and values passing through a database or
   serialised file are not followed. Reading a file (`<$fh>`, `read_file`) is
@@ -555,7 +559,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-296 assertions across nineteen files: the interpolation scanner, the extractor's
+300 assertions across twenty files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -570,7 +574,8 @@ two packages sharing one file staying separate while a lexical crosses the
 package line, subroutine references such as `&Foo::bar` not being recorded as
 variables, inline `codeql4perl-ignore` comments removing only the named
 query's sinks, imported and package-qualified calls reaching sinks in another
-module, per-package import resolution when one file has two packages, SARIF
+module, per-package import resolution when one file has two packages, class
+methods reached through `new` and `bless` objects, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 

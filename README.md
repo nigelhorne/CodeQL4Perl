@@ -175,10 +175,15 @@ sub helper {
 
 `$cmd` in `helper` is the package variable `main::$cmd`, while the `my $cmd` in
 `handler` is a different variable, so taint from one cannot reach the other.
+A qualified name is resolved to the same variable: `$Foo::cmd` and `$cmd`
+under `package Foo` are one package variable, so taint flows between them.
 Shadowing works the same way: a `my $x` in an inner block hides an outer
 `$x`, and the outer one is unchanged after the block ends. `our` and `local`
 name the package variable, which is shared by the file (and package);
-punctuation variables such as `$_` and `%ENV` are always file-level.
+punctuation variables such as `$_` and `%ENV` are always file-level. A block
+form `package Foo { ... }` applies only to its block: the body is extracted
+under `Foo`, and the enclosing package is current again after the closing
+brace.
 
 Two names are the same variable only when they resolve to the same
 declaration, which `Variable.scope` records (the node of the declaring block,
@@ -372,7 +377,9 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   a loop scope. Package variables are separated by file *and* package: `our
   $x` aliases only the current package's variable, so `$Foo::x` and `$Bar::x`
   in one file are different variables, while a file-scope `my` stays visible
-  across a `package` line. Not separated by the full symbol table.
+  across a `package` line. A qualified name such as `$Foo::x` names the `$x`
+  of package `Foo`, the same variable as `$x` under `package Foo`. Not
+  separated by the full symbol table.
 * **No context sensitivity.** Call-site binding is context-insensitive, so a
   subroutine called once with tainted data is treated as tainted everywhere.
 * **Dynamic Perl is out of reach.** Symbolic references, `eval` of computed
@@ -392,7 +399,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-255 assertions across eleven files: the interpolation scanner, the extractor's
+266 assertions across thirteen files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the

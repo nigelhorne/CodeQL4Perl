@@ -351,8 +351,23 @@ sub _visit_package {
     $self->{db}->insert('packages', {
         name => $name, file => $self->{file_id}, line => $line, node => $node,
     });
+
+    my @blocks = grep { $_->isa('PPI::Structure::Block') } $stmt->children;
+    my $saved_pkg = $self->{pkg};
+    my $saved_ctx = $ctx->{pkg};
     $self->{pkg} = $name;
     $ctx->{pkg}  = $name;
+
+    # `package Foo { ... }` scopes the package to its block: extract the body
+    # under Foo, then restore the enclosing package.
+    for my $block (@blocks) {
+        my $bnode = $self->_node('Block', $block, parent => $node);
+        $self->_visit_block($block, $bnode, $ctx);
+    }
+    if (@blocks) {
+        $self->{pkg} = $saved_pkg;
+        $ctx->{pkg}  = $saved_ctx;
+    }
     return 1;
 }
 
@@ -1833,8 +1848,17 @@ sub _take_delimited {
 sub _vid {
     my ($self, $name, %opt) = @_;
     my $line = $opt{line};
+    my $pkg  = $self->{pkg} // 'main';
 
-    unless ($opt{package_only} || _is_global_name($name)) {
+    # $Foo::cmd and $cmd under `package Foo` are the same package variable:
+    # an explicit package on the name overrides the current one, and the
+    # stored name loses its qualification.
+    my ($base, $qual_pkg) = _qualified_name($name);
+    if (defined $base) {
+        $name = $base;
+        $pkg  = $qual_pkg;
+    }
+    elsif (!$opt{package_only} && !_is_global_name($name)) {
         for my $scope (reverse @{ $self->{scopes} || [] }) {
             my $entry = $scope->{vars}{$name} or next;
             next if defined $line && defined $entry->{line} && $entry->{line} > $line;
@@ -1842,7 +1866,7 @@ sub _vid {
             # `package Bar;` the same name is $Bar::x, a different variable.
             # Lexicals carry no package and stay visible across package lines.
             next if defined $entry->{pkg}
-                && $entry->{pkg} ne ($self->{pkg} // 'main');
+                && $entry->{pkg} ne $pkg;
             return $entry->{var};
         }
     }
@@ -1850,9 +1874,20 @@ sub _vid {
     my $file_node = $self->{scopes}[0]{node} // 0;
     return $self->{db}->variable_id($name,
         file    => $self->{file_id},
-        package => $self->{pkg},
+        package => $pkg,
         scope   => $file_node,
         kind    => 'package');
+}
+
+# Split a package-qualified symbol, $Foo::cmd or $::cmd, into the bare name
+# and the package it belongs to.
+sub _qualified_name {
+    my ($name) = @_;
+    return () unless defined $name
+        && $name =~ /^([\$@%*])(::|(?:[A-Za-z_]\w*::)+)([A-Za-z_]\w*)$/;
+    my ($sigil, $prefix, $base) = ($1, $2, $3);
+    my $pkg = $prefix eq '::' ? 'main' : substr($prefix, 0, -2);
+    return ($sigil . $base, $pkg);
 }
 
 # Punctuation variables ($_, $1, $!, $^W) and package globals such as %ENV are

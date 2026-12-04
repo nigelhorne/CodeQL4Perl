@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and self-analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Perl
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl: '5.38'
+
+      - name: Install dependencies
+        run: cpanm --notest --installdeps .
+
+      - name: Run the test suite
+        run: prove -Ilib t
+
+      - name: Analyse lib/ with CodeQL4Perl
+        run: |
+          perl bin/codeql4perl database create "$RUNNER_TEMP/perl-db" --source-root lib --overwrite
+          perl bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"

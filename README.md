@@ -6,7 +6,7 @@ GitHub's CodeQL has no Perl support. CodeQL4Perl implements the same pipeline
 for Perl code:
 
 ```
-Perl source ──▶ extractor ──▶ relational database ──▶ taint analysis ──▶ queries ──▶ SARIF
+Perl source --> extractor --> relational database --> taint analysis --> queries --> SARIF
                   (PPI)          (SQLite facts)         (dataflow)        (QL)      (or text/CSV/JSON)
 ```
 
@@ -17,9 +17,9 @@ Perl source ──▶ extractor ──▶ relational database ──▶ taint an
   (`GetOptions('file=s' => \$file)`) and loop variables over a tainted list
   carry the taint too, so `open($file)` after `--file` is reported.
 * It **evaluates QL-style queries** written against those facts, in a small
-  query language modelled on CodeQL's QL (`from … where … select …`), with
+  query language modelled on CodeQL's QL (`from ... where ... select ...`), with
   QLDoc metadata.
-* It **reports** findings as text, CSV, JSON or **SARIF 2.1.0** — the format
+* It **reports** findings as text, CSV, JSON or **SARIF 2.1.0** - the format
   GitHub code scanning and CodeQL use.
 
 It ships with a security query pack of ten queries covering the classic Perl
@@ -28,14 +28,15 @@ vulnerability classes.
 ## Requirements
 
 * Perl 5.16 or newer (developed on 5.40)
-* [`PPI`](https://metacpan.org/pod/PPI) — the Perl parser used by the extractor
-* `DBI` and `DBD::SQLite` — the fact database
+* [`PPI`](https://metacpan.org/pod/PPI) - the Perl parser used by the extractor
+* `DBI` and `DBD::SQLite` - the fact database
 * `JSON::PP` (core since Perl 5.14)
 
-All are available from CPAN:
+All are available from CPAN; the list lives in [`cpanfile`](cpanfile):
 
 ```sh
-cpanm PPI DBI DBD::SQLite
+# from a checkout of this repository
+cpanm --installdeps .
 ```
 
 ## Quick start
@@ -93,9 +94,9 @@ it as a submodule), install its dependencies, and point `--source-root` at
 that project:
 
 ```sh
-cpanm PPI DBI DBD::SQLite
-
 git clone https://github.com/<owner>/CodeQL4Perl.git ~/CodeQL4Perl
+(cd ~/CodeQL4Perl && cpanm --installdeps .)
+
 cd ~/my-perl-project
 ~/CodeQL4Perl/bin/codeql4perl database create /tmp/my-perl-db --source-root .
 ~/CodeQL4Perl/bin/codeql4perl database analyze /tmp/my-perl-db --format sarif -o results.sarif
@@ -108,7 +109,7 @@ GitHub code scanning.
 ### GitHub Actions
 
 The workflow below analyses the repository on every push and pull request and
-uploads the SARIF to the **Security → Code scanning** tab. It checks out
+uploads the SARIF to the **Security > Code scanning** tab. It checks out
 CodeQL4Perl into `.codeql4perl` next to the project, pins it by commit so the
 analyser version is reproducible, and keeps the fact database out of the
 workspace with `$RUNNER_TEMP`.
@@ -143,7 +144,8 @@ jobs:
           perl: '5.38'
 
       - name: Install dependencies
-        run: cpanm --notest PPI DBI DBD::SQLite
+        working-directory: .codeql4perl
+        run: cpanm --notest --installdeps .
 
       - name: Extract facts
         run: >-
@@ -217,14 +219,14 @@ Exit codes: `0` success, `1` error (or findings with `--fail-on-findings`),
 | `perl/command-injection` | Tainted data reaching `system`, `exec`, `qx`/backticks, `readpipe`, or two-argument `open` | 78 | error |
 | `perl/code-injection` | Tainted data reaching string `eval`, `do` or `require` | 95 | error |
 | `perl/sql-injection` | Tainted data interpolated into a DBI statement | 89 | error |
-| `perl/path-traversal` | Tainted data controlling `open`, `unlink`, `rename`, `chmod`, … | 22 | error |
+| `perl/path-traversal` | Tainted data controlling `open`, `unlink`, `rename`, `chmod`, ... | 22 | error |
 | `perl/format-string` | Tainted data used as a `printf`/`sprintf` format | 134 | error |
 | `perl/regex-injection` | Tainted data compiled with `qr//` | 1333/730 | warning |
-| `perl/unsafe-deserialization` | Tainted data passed to `Storable::thaw`, `YAML::Load`, … | 502 | error |
+| `perl/unsafe-deserialization` | Tainted data passed to `Storable::thaw`, `YAML::Load`, ... | 502 | error |
 | `perl/insecure-randomness` | `rand`/`srand` generating tokens, passwords, salts, keys | 338 | warning |
 | `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values | 798 | error |
 | `perl/world-writable-file` | `chmod` with `0777`, `0666` and similar modes | 732 | warning |
-| `perl/metrics` | Database statistics (a `metric` query, not a finding) | — | — |
+| `perl/metrics` | Database statistics (a `metric` query, not a finding) | - | - |
 
 ## How it works
 
@@ -232,30 +234,30 @@ Exit codes: `0` success, `1` error (or findings with `--fail-on-findings`),
 
 The extractor walks the PPI parse tree and writes facts:
 
-* **`nodes`** — a syntax tree with one row per node (`Call`, `MethodCall`,
-  `StringLiteral`, `Variable`, `Assignment`, `Sub`, `Return`, …), each with a
+* **`nodes`** - a syntax tree with one row per node (`Call`, `MethodCall`,
+  `StringLiteral`, `Variable`, `Assignment`, `Sub`, `Return`, ...), each with a
   parent and a source location.
-* **`subs`/`params`** — named, anonymous and method subroutines, with
+* **`subs`/`params`** - named, anonymous and method subroutines, with
   parameters recovered from `my ($a, $b) = @_` and from repeated `shift`.
-* **`variables`/`var_decls`/`var_accesses`** — variables are resolved with
+* **`variables`/`var_decls`/`var_accesses`** - variables are resolved with
   Perl's lexical scoping: a `my`/`state` declaration is scoped to its
   enclosing subroutine or block, an `our`/`local` declaration names a package
   variable, and an undeclared name is a package variable of the file. Every
   read and write is recorded with its subscript chain (`$h{k}`,
   `$obj->{k}[0]`) and bound to the variable the name resolves to at that
   point.
-* **`assignments`** — `variable <- expression`, recording which variables the
+* **`assignments`** - `variable <- expression`, recording which variables the
   expression references, which calls it makes, whether it was sanitised, and
-  the primary value node (`$sql = "SELECT …"` points at the string literal).
-* **`calls`/`call_args`** — each call with a region per argument: its text,
+  the primary value node (`$sql = "SELECT ..."` points at the string literal).
+* **`calls`/`call_args`** - each call with a region per argument: its text,
   its variables, its nested calls, and the enclosing subroutine.
-* **`strings`/`interpolations`** — string literals, heredocs, backticks and
+* **`strings`/`interpolations`** - string literals, heredocs, backticks and
   regexes, with each interpolated variable and the subscript chain that
   follows it. Perl gives no help here, so
   `lib/CodeQL4Perl/Interpolate.pm` scans literal bodies itself.
-* **`taint_sources`/`taint_sinks`** — where user input enters and where it
+* **`taint_sources`/`taint_sinks`** - where user input enters and where it
   would be dangerous.
-* **`expr_refs`** — which variables an expression references, and where: the
+* **`expr_refs`** - which variables an expression references, and where: the
   exact node of each read, including the interpolation node for variables
   inside strings.
 
@@ -300,7 +302,7 @@ sub body or file).
 
 A work-list dataflow over the extracted facts:
 
-* **Sources**: `param()`/`getParam()` calls, `$ENV{…}`, `@ARGV`, `<STDIN>`
+* **Sources**: `param()`/`getParam()` calls, `$ENV{...}`, `@ARGV`, `<STDIN>`
   and `<>`.
 * **Sinks**: each sink kind in the table above, at the specific argument that
   is dangerous (three-argument `open` is only a path sink; two-argument `open`
@@ -309,7 +311,7 @@ A work-list dataflow over the extracted facts:
   `looks_like_number`, `$dbh->quote`, and anchored validation guards such as
   `if ($name =~ /^\d+$/)` (which clear the variable from the guard onwards).
 * **Propagation**: through assignments, string interpolation, list
-  construction (`push`), scalar dereferences, and through calls — either a
+  construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
   arguments through.
 
@@ -376,13 +378,13 @@ vulnerable/app.pl:13:1: note: shell invocation via system() in vulnerable/app.pl
 #### Syntax
 
 ```
-from   Type var [, Type var]…    bind variables to relations
+from   Type var [, Type var]...    bind variables to relations
 where  boolean expression        optional
-select expression [, …]          the result columns
+select expression [, ...]          the result columns
 ```
 
 For a query that reports a dataflow path, use `@kind path-problem` and select
-`(location, source, sink, message)` — the same shape CodeQL's path queries
+`(location, source, sink, message)` - the same shape CodeQL's path queries
 use:
 
 ```
@@ -443,9 +445,9 @@ A database is a directory:
 
 ```
 perl-db/
-├── codeql-database.yml     # language, extractor version, file count, LOC
-├── db-perl/perl.db         # SQLite fact store
-└── log/
+|-- codeql-database.yml     # language, extractor version, file count, LOC
+|-- db-perl/perl.db         # SQLite fact store
+`-- log/
 ```
 
 Because it is an ordinary SQLite database, you can query it with `sqlite3`:
@@ -480,7 +482,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   is no CFG, so branches and loops are approximated.
 * **Lexical scoping is modelled textually, not by closure analysis.** A
   declaration is visible from its line to the end of its block, and to
-  subroutines defined later in the same file. `for my $x (…)` declares `$x` in
+  subroutines defined later in the same file. `for my $x (...)` declares `$x` in
   a loop scope. Package variables are separated by file *and* package: `our
   $x` aliases only the current package's variable, so `$Foo::x` and `$Bar::x`
   in one file are different variables, while a file-scope `my` stays visible
@@ -506,7 +508,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-266 assertions across thirteen files: the interpolation scanner, the extractor's
+270 assertions across fourteen files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input and multi-argument `system`), the
@@ -515,10 +517,11 @@ parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
 different subs and blocks stay distinct, shadowing resolves per block), option
 values from `GetOptions` reaching sinks, a file-scope `return` not warning,
-`for my $x (…)` scoping (the loop variable neither hides an outer `$x` after
+`for my $x (...)` scoping (the loop variable neither hides an outer `$x` after
 the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
-package line, and the CLI end to end.
+package line, subroutine references such as `&Foo::bar` not being recorded as
+variables, and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
 extract 5,265 lines of Perl in about 2.6 seconds, most of it PPI parsing, with

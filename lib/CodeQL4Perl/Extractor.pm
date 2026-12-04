@@ -824,6 +824,7 @@ sub _assignment {
     }
 
     for my $d (@declared) {
+        next unless defined $d->{var};
         $self->_record_assignment($d, $rhs, $op, $snode, $ctx);
     }
     return 1;
@@ -1908,6 +1909,11 @@ sub _var_ref {
         parent => $parent, name => $name,
         value => $name . (defined $handle ? $handle : ''),
         line => $line, col => $col);
+
+    # `&Foo::bar` is a subroutine reference, not a variable: it keeps its AST
+    # node (the source text is still part of the tree) but no Variable row.
+    return ($node, undef) if $name =~ /^&/;
+
     my $vid = $self->_vid($name, line => $line);
     $self->_var_access($vid, $node, $sym, $ctx, $handle, $mode, $line, $col);
     return ($node, $vid);

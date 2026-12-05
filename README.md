@@ -71,19 +71,37 @@ Created CodeQL4Perl database at /tmp/q4p-e2e
   taint sinks        30
 ```
 
-`database analyze` prints one line per finding:
+`database analyze` prints one block per query - what the query looks for and how
+many findings it has, or that it found none - followed by one line per finding:
 
 ```
-perl/command-injection (error) - Shell command injection
+perl/code-injection (error) - Code injection (1 finding)
+  Untrusted input is evaluated as Perl code (string eval, do or require of a variable).
+vulnerable/app.pl:18:1: error: Code injection: user input 'CGI/form parameter' is executed as Perl code by eval [perl/code-injection]
+
+perl/command-injection (error) - Shell command injection (6 findings)
+  Untrusted input reaches a shell command, letting an attacker run arbitrary commands.
 vulnerable/app.pl:13:1: error: Shell command injection: 'CGI/form parameter' comes from user input and reaches system() [perl/command-injection]
-vulnerable/app.pl:14:11: error: Shell command injection: 'CGI/form parameter' comes from user input and reaches qx() [perl/command-injection]
-vulnerable/pipeline.pl:20:12: error: Shell command injection: 'CGI/form parameter' comes from user input and reaches qx() [perl/command-injection]
 ...
-Found 20 result(s) in 2 file(s) from 11 query/queries.
+
+perl/metrics - Database metrics
+  Not a finding: counts of the facts extracted from the source tree.
+  m.name  m.value
+  assignments  28
+  ...
+
+Found 20 result(s) in 2 file(s) from 11 query/queries. 10 of 10 security queries reported findings.
+Severity is the confidence of the query that reported a finding:
+error is a definite security defect, warning a lower-confidence or
+heuristic result. Both are reported: --fail-on-findings exits
+non-zero for either, and --min-severity error leaves warnings out.
 ```
 
-The format is `file:line:column: severity: message [query-id]`, so it works
-directly with compilers' error parsers and editor quickfix lists.
+A query that ran and found nothing prints its id and description followed by
+`(no findings)`.  Finding lines keep the `file:line:column: severity: message
+[query-id]` format, so they work directly with compilers' error parsers and
+editor quickfix lists; the two-space indented description lines are not
+findings.
 
 ## Using it in another repository
 

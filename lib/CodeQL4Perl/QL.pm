@@ -113,22 +113,39 @@ sub split_metadata {
 
     my %meta;
     my @tags;
+    my $current;    # the tag that continuation lines belong to
     for my $line (split /\n/, $doc) {
         $line =~ s/^\s*\*\s?//;
         $line =~ s/\s+$//;
-        next unless $line =~ /^\@([A-Za-z0-9_.-]+)\s*(.*)$/;
-        my ($key, $value) = ($1, $2);
-        if ($key eq 'tags') {
-            push @tags, grep { length } split /\s+/, $value;
+        if ($line =~ /^\@([A-Za-z0-9_.-]+)\s*(.*)$/) {
+            my ($key, $value) = ($1, $2);
+            if ($key eq 'tags') {
+                push @tags, grep { length } split /\s+/, $value;
+                $current = undef;
+            }
+            elsif ($key =~ /^problem\.(.+)$/) {
+                $meta{$1} //= $value;
+                $current = $1;
+            }
+            else {
+                $meta{$key} //= $value;
+                $current = $key;
+            }
+            next;
         }
-        elsif ($key =~ /^problem\.(.+)$/) {
-            $meta{$1} //= $value;
-        }
-        else {
-            $meta{$key} //= $value;
-        }
+        # QLDoc wraps a long tag such as @description over several lines;
+        # they continue the previous tag instead of starting a new one.
+        next unless defined $current && length $line;
+        $meta{$current} = length($meta{$current} // '')
+            ? "$meta{$current} $line"
+            : $line;
     }
     $meta{tags} = \@tags;
+
+    for my $key (grep { defined $meta{$_} && !ref $meta{$_} } keys %meta) {
+        $meta{$key} =~ s/\s+/ /g;
+        $meta{$key} =~ s/^ | $//g;
+    }
 
     for my $required (qw(id name description kind)) {
         die 'query metadata is missing @' . $required . "\n"

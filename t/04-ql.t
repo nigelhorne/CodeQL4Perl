@@ -37,6 +37,21 @@ is($query->{from}[0]{rel}, 'Call', 'relation name parsed');
 is($query->{from}[0]{var}, 'c', 'variable name parsed');
 is(scalar @{ $query->{select} }, 2, 'two select columns');
 
+# QLDoc wraps long tags over several lines, which belong to the same tag.
+my $wrapped = CodeQL4Perl::QL->parse_text(<<'QL');
+/**
+ * @name Wrapped
+ * @description First line of the description
+ *              and its second line.
+ * @kind problem
+ * @id test/wrapped
+ */
+from Call c
+select c, "m"
+QL
+is($wrapped->{meta}{description}, 'First line of the description and its second line.',
+    'a wrapped @description is joined into one line');
+
 eval { CodeQL4Perl::QL->parse_text("/** \@name No metadata */\nfrom Call c\nselect c, \"x\"") };
 like($@, qr/missing \@(?:id|description)/, 'incomplete metadata is rejected');
 

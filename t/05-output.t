@@ -34,6 +34,20 @@ my $text = CodeQL4Perl::Output->format('text', $results);
 like($text, qr{^vulnerable/app\.pl:13:1: error: }m, 'text output is file:line:col: severity: message');
 like($text, qr/\[perl\/command-injection\]/, 'text output ends with the query id');
 like($text, qr/Found \d+ result/, 'text output has a summary');
+like($text, qr/^perl\/command-injection \(error\) - Shell command injection \(\d+ findings?\)$/m,
+    'text output names the query and its finding count');
+like($text, qr/^  Untrusted input reaches a shell command, letting an attacker run arbitrary commands\.$/m,
+    'text output says what the query looks for');
+like($text, qr/^error is a definite security defect, warning/m,
+    'the summary explains what error and warning mean');
+like($text, qr/\d+ of \d+ security queries reported findings/, 'the summary counts clean queries');
+
+# A query that ran and found nothing must not read like a failure.
+my $empty = { %$result, rows => [], fingerprints => undef };
+my $empty_text = CodeQL4Perl::Output->format('text', [$empty]);
+like($empty_text, qr/^perl\/command-injection \(error\) - Shell command injection \(no findings\)$/m,
+    'a clean query says it found nothing');
+unlike($empty_text, qr/^vulnerable\//m, 'a clean query has no result lines');
 
 # --- csv ---------------------------------------------------------------
 my $csv = CodeQL4Perl::Output->format('csv', $results);
@@ -135,6 +149,8 @@ is(scalar @{ $multi_sarif->{runs} }, 1, 'metric queries are not emitted as sarif
 
 my $metric_text = CodeQL4Perl::Output->format('text', [$metric]);
 like($metric_text, qr/^  m\.name  m\.value$/m, 'metric output prints a table');
+like($metric_text, qr/^  Not a finding: counts of the facts/m,
+    'metric output says it reports counts rather than findings');
 
 $db->finish;
 done_testing();

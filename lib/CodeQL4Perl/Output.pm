@@ -154,19 +154,51 @@ sub _cell_json {
 # Text
 # ---------------------------------------------------------------------------
 
+# How many findings a query produced, or that it found nothing, so a query
+# that ran clean never reads like a failure.
+sub _finding_count {
+    my ($count) = @_;
+    return ' (no findings)' unless $count;
+    return " ($count finding)" if $count == 1;
+    return " ($count findings)";
+}
+
+# The query's own QLDoc description, so the output says what it looks for.
+# Metric and table queries report counts, not findings, and say so.
+sub _query_description {
+    my ($meta, $is_problem) = @_;
+    my $description = $meta->{description} // '';
+    $description =~ s/\s+/ /g;
+    $description =~ s/^ | $//g;
+    return $description if $is_problem;
+    return length $description ? 'Not a finding: ' . lcfirst($description) : 'Not a finding.';
+}
+
 sub text {
     my ($class, $results, %opt) = @_;
     my $out = '';
     my ($total, %files) = (0);
+    my ($problem_queries, $queries_with_findings) = (0, 0);
 
     for my $result (@$results) {
         my $meta = $result->{meta};
         next if $opt{skip_empty} && !@{ $result->{rows} };
         my $kind = $meta->{kind} // 'problem';
+        my $is_problem = ($kind eq 'problem' || $kind eq 'path-problem');
+        my $rows = $result->{rows} || [];
+
+        if ($is_problem) {
+            $problem_queries++;
+            $queries_with_findings++ if @$rows;
+        }
+
         if ($opt{headers} // 1) {
-            $out .= ($kind eq 'problem' or $kind eq 'path-problem')
-                ? sprintf("%s (%s) - %s\n", $meta->{id}, $meta->{severity}, $meta->{name})
+            $out .= $is_problem
+                ? sprintf("%s (%s) - %s%s\n", $meta->{id}, $meta->{severity},
+                    $meta->{name}, _finding_count(scalar @$rows))
                 : sprintf("%s - %s\n", $meta->{id}, $meta->{name});
+            my $description = _query_description($meta, $is_problem);
+            $out .= "  $description\n" if length $description;
         }
 
         if ($kind eq 'metric' or $kind eq 'table') {
@@ -179,7 +211,7 @@ sub text {
             next;
         }
 
-        for my $row (@{ $result->{rows} }) {
+        for my $row (@$rows) {
             my $loc = location_for($row);
             my $msg = message_for($row);
             if ($loc) {
@@ -193,12 +225,22 @@ sub text {
             }
             $total++;
         }
-        $out .= "\n" if @{ $result->{rows} } && ($opt{headers} // 1);
+        $out .= "\n" if ($opt{headers} // 1);
     }
 
     if ($opt{summary} // 1) {
-        $out .= sprintf("Found %d result(s) in %d file(s) from %d query/queries.\n",
-            $total, scalar(keys %files), scalar @$results);
+        my $note = $problem_queries
+            ? sprintf(' %d of %d security queries reported findings.',
+                $queries_with_findings, $problem_queries)
+            : '';
+        $out .= sprintf("Found %d result(s) in %d file(s) from %d query/queries.%s\n",
+            $total, scalar(keys %files), scalar @$results, $note);
+        if ($problem_queries) {
+            $out .= "Severity is the confidence of the query that reported a finding:\n"
+                 .  "error is a definite security defect, warning a lower-confidence or\n"
+                 .  "heuristic result. Both are reported: --fail-on-findings exits\n"
+                 .  "non-zero for either, and --min-severity error leaves warnings out.\n";
+        }
     }
     return $out;
 }

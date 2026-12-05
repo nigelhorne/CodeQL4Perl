@@ -48,6 +48,8 @@ my $empty_text = CodeQL4Perl::Output->format('text', [$empty]);
 like($empty_text, qr/^perl\/command-injection \(error\) - Shell command injection \(no findings\)$/m,
     'a clean query says it found nothing');
 unlike($empty_text, qr/^vulnerable\//m, 'a clean query has no result lines');
+unlike($empty_text, qr/Severity is the confidence/, 'a clean run has no severity legend');
+unlike($empty_text, qr/security queries reported findings/, 'a clean run has no query count note');
 
 # --- csv ---------------------------------------------------------------
 my $csv = CodeQL4Perl::Output->format('csv', $results);

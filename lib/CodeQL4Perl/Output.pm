@@ -229,13 +229,15 @@ sub text {
     }
 
     if ($opt{summary} // 1) {
-        my $note = $problem_queries
+        # A run with no findings stays short: the per-query headers already
+        # say (no findings), so the counts and the severity legend add nothing.
+        my $note = $total && $problem_queries
             ? sprintf(' %d of %d security queries reported findings.',
                 $queries_with_findings, $problem_queries)
             : '';
         $out .= sprintf("Found %d result(s) in %d file(s) from %d query/queries.%s\n",
             $total, scalar(keys %files), scalar @$results, $note);
-        if ($problem_queries) {
+        if ($total) {
             $out .= "Severity is the confidence of the query that reported a finding:\n"
                  .  "error is a definite security defect, warning a lower-confidence or\n"
                  .  "heuristic result. Both are reported: --fail-on-findings exits\n"

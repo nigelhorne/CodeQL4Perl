@@ -98,7 +98,8 @@ non-zero for either, and --min-severity error leaves warnings out.
 ```
 
 A query that ran and found nothing prints its id and description followed by
-`(no findings)`.  Finding lines keep the `file:line:column: severity: message
+`(no findings)`, and a run with no findings omits the severity legend and the
+query count, so a clean run stays short.  Finding lines keep the `file:line:column: severity: message
 [query-id]` format, so they work directly with compilers' error parsers and
 editor quickfix lists; the two-space indented description lines are not
 findings.

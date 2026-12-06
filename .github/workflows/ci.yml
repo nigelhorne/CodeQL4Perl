@@ -9,8 +9,15 @@ permissions:
 
 jobs:
   test:
-    name: Tests and self-analysis
+    name: Tests and self-analysis (Perl ${{ matrix.perl-version }})
     runs-on: ubuntu-latest
+    strategy:
+      # Both versions matter: see both before deciding which is at fault.
+      fail-fast: false
+      matrix:
+        perl-version:
+          - '5.38'
+          - '5.42'
     steps:
       # v7 initialises the local repository with the remote's object format;
       # this repository uses SHA-256, which earlier versions cannot fetch.
@@ -19,7 +26,7 @@ jobs:
       - name: Set up Perl
         uses: shogo82148/actions-setup-perl@v1
         with:
-          perl: '5.38'
+          perl-version: ${{ matrix.perl-version }}
 
       - name: Install dependencies
         run: cpanm --notest --installdeps .

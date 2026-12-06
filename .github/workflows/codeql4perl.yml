@@ -1,0 +1,259 @@
+---
+# Taint analysis for a Perl repository, as a workflow other repositories call:
+#
+#   jobs:
+#     scan:
+#       uses: nigelhorne/CodeQL4Perl/.github/workflows/codeql4perl.yml@master
+#       permissions:
+#         contents: read
+#         security-events: write
+#
+# The caller owns the trigger and the permissions; the scan, the gate, the run
+# summary and the baseline handling live here once, so a fix to the gate
+# reaches every consumer instead of the copies that drift apart.
+#
+# The Perl that is scanned with is an input, so a consumer keeps scanning with
+# the Perl it tests with: a repository on 5.40 would otherwise silently start
+# scanning on the default, 5.42.  Pass it only to differ from the default, as
+# another key of that job:
+#
+#       with:
+#         perl-version: "5.40"
+#
+# The calling repository is checked out into source/ (in a called workflow the
+# plain actions/checkout checks out the caller), so its baseline is read from
+# source/.github/codeql4perl-baseline.sarif.  A consumer without one gets its
+# findings reported and offered as a baseline artifact instead of a failed job.
+name: CodeQL4Perl
+
+"on":
+  workflow_call:
+    inputs:
+      perl-version:
+        description: Perl to install and scan with
+        required: false
+        type: string
+        default: "5.42"
+
+# A called workflow can only narrow the caller's token: both of these have to
+# be granted by the caller as well.
+permissions:
+  contents: read
+  # upload-sarif needs this to open alerts, not just attach a file.
+  security-events: write
+
+env:
+  # See the header: the calling repository is below source/.
+  BASELINE: source/.github/codeql4perl-baseline.sarif
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    name: Taint analysis
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          path: source
+
+      - name: Checkout CodeQL4Perl
+        uses: actions/checkout@v7
+        with:
+          repository: nigelhorne/CodeQL4Perl
+          path: codeql4perl
+
+      - name: Setup Perl
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: ${{ inputs.perl-version }}
+
+      - name: Install CodeQL4Perl
+        run: cpanm -iqn --installdeps --notest ./codeql4perl
+
+      # t/ is scanned too, so test fixtures appear as findings; they are
+      # accepted in the baseline rather than skipped.
+      - name: Build database
+        run: |
+          perl codeql4perl/bin/codeql4perl database create perl-db \
+            --source-root source --quiet
+
+      - name: Analyze
+        run: |
+          perl codeql4perl/bin/codeql4perl database analyze perl-db \
+            --format sarif -o codeql4perl.sarif
+
+      # The gate: --baseline drops the findings accepted in the baseline, so
+      # --fail-on-findings fails only on the rest.  With none committed there
+      # is nothing to compare against, so the run reports its findings,
+      # passes, and offers its SARIF as the baseline.
+      - name: Fail on new findings
+        id: gate
+        shell: bash
+        run: |
+          set -eu
+          bootstrap=0
+          args=(--format text)
+          if [ -s "$BASELINE" ]; then
+            args+=(--baseline "$BASELINE" --fail-on-findings)
+          else
+            bootstrap=1
+            echo '::notice title=CodeQL4Perl::no baseline - proposing one'
+          fi
+          set +e
+          perl codeql4perl/bin/codeql4perl database analyze perl-db \
+            "${args[@]}" > codeql4perl-text.txt
+          gate=$?
+          set -e
+          if [ "$bootstrap" = '1' ]; then
+            gate=0
+          fi
+          echo "bootstrap=$bootstrap" >> "$GITHUB_OUTPUT"
+          echo "$gate" > codeql4perl-gate-exit.txt
+          grep -E '^[^:]+:[0-9]+:[0-9]+: (error|warning|note): ' \
+            codeql4perl-text.txt > codeql4perl-new.txt || true
+          cat codeql4perl-new.txt
+          exit "$gate"
+
+      # The run summary is the report: the findings, what failed, what to do.
+      - name: Summarise findings
+        if: always()
+        shell: bash
+        env:
+          BOOTSTRAP: ${{ steps.gate.outputs.bootstrap }}
+        run: |
+          total=0
+          known=0
+          new=0
+          gate=0
+          # One "ruleId" per SARIF result (the rule catalogue uses "id").
+          if [ -s codeql4perl.sarif ]; then
+            total=$(grep -c '"ruleId"' codeql4perl.sarif || true)
+          fi
+          if [ -s "$BASELINE" ]; then
+            known=$(grep -c '"ruleId"' "$BASELINE" || true)
+          fi
+          if [ -s codeql4perl-new.txt ]; then
+            new=$(grep -cE '^[^:]+:[0-9]+:[0-9]+: (error|warning|note): ' \
+              codeql4perl-new.txt || true)
+          fi
+          if [ -s codeql4perl-gate-exit.txt ]; then
+            gate=$(cat codeql4perl-gate-exit.txt)
+          fi
+          {
+            echo '## CodeQL4Perl'
+            echo
+            if [ "${BOOTSTRAP:-0}" = '1' ]; then
+              printf 'No baseline is committed yet, so this run did not fail:'
+              printf ' it reports its **%s** finding(s) for review.\n\n' \
+                "$total"
+              echo '### Findings this run'
+              echo
+              echo '```'
+              cat codeql4perl-new.txt
+              echo '```'
+              echo
+              echo '### Turning this into the baseline'
+              echo
+              echo '1. Download the **codeql4perl-baseline** artifact.'
+              echo '2. Decide which findings are deliberate (a path the'
+              echo '   caller chose, or a test fixture) and fix the rest.'
+              echo '3. Keep the deliberate ones in the SARIF, then commit'
+              echo '   it as **.github/codeql4perl-baseline.sarif**.'
+              echo '4. The next run gates on that file: a finding it does'
+              echo '   not list fails the job, and the alerts appear under'
+              echo '   Security > Code scanning.'
+              echo
+              echo 'Nothing was uploaded to code scanning this time: with'
+              echo 'no baseline, every finding would have opened as an'
+              echo 'alert before anyone had reviewed it.'
+            else
+              printf 'Findings this run: **%s**. Accepted in the baseline:' \
+                "$total"
+              printf ' **%s**. New: **%s**.\n\n' "$known" "$new"
+              if [ "$new" -gt 0 ]; then
+                echo '### New findings - these failed the job'
+                echo
+                echo '```'
+                cat codeql4perl-new.txt
+                echo '```'
+                echo
+              fi
+              echo '### What to do next'
+              echo
+              if [ ! -s codeql4perl.sarif ]; then
+                echo 'The analysis produced no SARIF, so there is nothing'
+                echo 'to triage yet: read the "Analyze" step log above.'
+              elif [ "$gate" -ne 0 ] && [ "$new" -eq 0 ]; then
+                printf 'The new-findings gate failed (exit %s) without' \
+                  "$gate"
+                echo ' reporting any new finding, so it never compared'
+                echo 'anything: read the "Fail on new findings" log first.'
+              elif [ "$new" -gt 0 ]; then
+                printf '**%s new finding(s) are not in the baseline, so' \
+                  "$new"
+                echo ' this run failed.**'
+                echo
+                echo '1. Open **Security > Code scanning** and read each'
+                echo '   alert with its dataflow.'
+                echo '2. Fix the dataflow - that is what turns this job'
+                echo '   green again. For a deliberate pattern (a test'
+                echo '   fixture, or a path the caller chose), accept it on'
+                echo '   purpose instead: download the **codeql4perl-sarif**'
+                echo '   artifact from this run, replace'
+                echo '   **.github/codeql4perl-baseline.sarif** with it, and'
+                echo '   commit the change.'
+                echo '3. Dismissing an alert in Security does not affect'
+                echo '   this job; only the code and the baseline do.'
+              else
+                echo 'Nothing: every finding in this run is already in'
+                echo 'the baseline.'
+                echo
+                echo 'When you fix one, or its message changes, refresh'
+                echo 'the baseline from the **codeql4perl-sarif** artifact'
+                echo 'of a run.'
+              fi
+            fi
+            echo
+            echo 'Only findings absent from the baseline fail this job;'
+            echo 'the SARIF uploaded to code scanning always contains'
+            echo 'every finding.'
+            echo
+            echo 'Queries and severities: https://github.com/nigelhorne/CodeQL4Perl#queries'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -s codeql4perl.sarif ]; then
+            echo '::warning title=CodeQL4Perl::no analysis output - check the Analyze log'
+          elif [ "${BOOTSTRAP:-0}" = '1' ]; then
+            echo "::notice title=CodeQL4Perl::no baseline yet - $total proposed"
+          elif [ "$gate" -ne 0 ] && [ "$new" -eq 0 ]; then
+            echo '::warning title=CodeQL4Perl::the new-findings gate did not run'
+          elif [ "$new" -gt 0 ]; then
+            echo "::error title=CodeQL4Perl::$new new finding(s) failed this job"
+          else
+            echo "::notice title=CodeQL4Perl::no new findings ($total in this run)"
+          fi
+
+      # Holds back until a baseline exists, so the first run's findings are
+      # reviewed before any of them opens an alert.
+      - name: Upload SARIF to code scanning
+        if: always() && steps.gate.outputs.bootstrap != '1'
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: codeql4perl.sarif
+          category: codeql4perl
+
+      - name: Upload proposed baseline
+        if: always() && steps.gate.outputs.bootstrap == '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql4perl-baseline
+          path: codeql4perl.sarif
+          if-no-files-found: warn
+
+      - name: Upload SARIF artifact
+        if: always() && steps.gate.outputs.bootstrap != '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql4perl-sarif
+          path: codeql4perl.sarif
+          if-no-files-found: warn

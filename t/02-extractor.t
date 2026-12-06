@@ -89,6 +89,38 @@ my $quoted = $db->select_row(
      WHERE v.name = '\$quoted'");
 is($quoted->{sanitized}, 1, 'quotemeta() marks an assignment as sanitised');
 
+# --- compound assignments ----------------------------------------------
+# A plain `=` replaces the variable, so it does not reference its own name;
+# only a compound assignment (`$x .= ...`, `$x += ...`) reads the old value.
+my $self_refs = $db->select_all(
+    "SELECT COUNT(*) AS n FROM expr_refs r
+     JOIN assignments a ON a.id = r.owner_id
+     WHERE r.owner_kind = 'assignment' AND r.var = a.var AND r.node = a.lhs_node");
+is($self_refs->[0]{n}, 0,
+    'a plain assignment does not reference its own variable');
+
+my $tmp2 = File::Temp->newdir(CLEANUP => 1);
+open my $afh, '>', "$tmp2/append.pl" or die "$tmp2/append.pl: $!";
+print {$afh} "my \$sql = 'SELECT';\n\$sql .= ' 1';\n";
+close $afh or die 'close: $!';
+my $db2 = CodeQL4Perl::Database->create("$tmp2/db", overwrite => 1,
+    source_root => "$tmp2");
+my $ex2 = CodeQL4Perl::Extractor->new(db => $db2);
+$db2->begin;
+$ex2->extract_tree("$tmp2", CodeQL4Perl::CLI->discover_files("$tmp2"));
+$db2->commit;
+my $append = $db2->select_row(
+    "SELECT a.id FROM assignments a WHERE a.op = '.=' LIMIT 1");
+ok($append, '.= assignment recorded');
+my $own = $db2->select_all(
+    'SELECT COUNT(*) AS n FROM expr_refs r
+     WHERE r.owner_kind = ? AND r.owner_id = ? AND r.node = ?',
+    'assignment', $append->{id},
+    $db2->select_row('SELECT lhs_node FROM assignments WHERE id = ?',
+        $append->{id})->{lhs_node});
+is($own->[0]{n}, 1, 'a compound assignment still reads its own variable');
+$db2->finish;
+
 # --- sources and sinks -------------------------------------------------
 my $sources = $db->select_all('SELECT kind, description FROM taint_sources');
 ok((grep { $_->{kind} eq 'call' } @$sources), 'call sources recorded');

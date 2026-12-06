@@ -35,7 +35,14 @@ jobs:
       - name: Run the test suite
         run: prove -Ilib t
 
+      # The baseline holds the findings in lib/ that were reviewed and
+      # accepted, so a finding it does not list is a new taint pattern and
+      # fails here.  Refresh it once a new finding is fixed or accepted:
+      #
+      #   perl bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db" \
+      #     --format sarif -o .github/codeql4perl-baseline.sarif
       - name: Analyse lib/ with CodeQL4Perl
         run: |
           perl bin/codeql4perl database create "$RUNNER_TEMP/perl-db" --source-root lib --overwrite
-          perl bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"
+          perl bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db" \
+            --baseline .github/codeql4perl-baseline.sarif --fail-on-findings

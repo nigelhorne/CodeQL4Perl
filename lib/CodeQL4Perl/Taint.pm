@@ -254,15 +254,17 @@ sub _load {
 
     for my $row (@{ $db->select_all(
         'SELECT id, var, line, sub, sanitized, source, nested_calls, value,
-                statement, rhs_node
+                statement, rhs_node, lhs_handle
          FROM assignments') }) {
         push @{ $self->{assign_by_var}{ $row->{var} } }, $row;
         $self->{assignments}{ $row->{id} } = $row;
     }
 
     for my $row (@{ $db->select_all(
-        'SELECT node, var FROM var_accesses WHERE node IS NOT NULL') }) {
+        'SELECT node, var, handle FROM var_accesses WHERE node IS NOT NULL') }) {
         $self->{var_by_node}{ $row->{node} } = $row->{var};
+        $self->{read_handle}{ $row->{node} } = $row->{handle}
+            if defined $row->{handle} && length $row->{handle};
     }
 
     for my $row (@{ $db->select_all(
@@ -586,10 +588,59 @@ sub _resolve_sub {
 # Taint queries
 # ---------------------------------------------------------------------------
 
-# Is this variable tainted at ($sub, $line)?
+# Where does data assigned to one subscript chain sit inside a read?
+#
+# A subscript chain names a slot of a value: $h{k}, $a[0], $obj->{k}.  A file
+# path stored in $query->{file} is not the SQL built from $query->{select}, so
+# taint follows the slot, not the whole container.  $data is the chain from the
+# container to the tainted value, $read the chain the read takes.  Returns ''
+# when the read is the tainted value (or reaches into it), the remaining chain
+# when the read is a container that holds the taint, and undef when the read
+# cannot see it.
+sub _slot_under {
+    my ($data, $read) = @_;
+    $data = '' unless defined $data;
+    $read = '' unless defined $read;
+    return '' if $data eq '';
+    return $data if $read eq '';
+    return '' if index($read, $data) == 0;
+    return substr($data, length $read) if index($data, $read) == 0;
+    return undef;
+}
+
+# The newest assignment that writes the read's slot decides it: tainted if
+# its value is, untainted if it overwrote the slot, and irrelevant when it
+# writes some other slot of the container.
+sub _from_assignments {
+    my ($self, $list, $read, $depth) = @_;
+
+    for my $assignment (@$list) {
+        my $chain = defined $assignment->{lhs_handle}
+            ? $assignment->{lhs_handle} : '';
+        my @res = $self->_owner('assignment', $assignment->{id}, $depth);
+        my $inner = $res[0] && defined $res[4] ? $res[4] : '';
+        my $here  = _slot_under($chain . $inner, $read);
+
+        if ($res[0] && defined $here) {
+            $res[4] = $here;
+            return @res;
+        }
+        next unless defined $here;
+
+        # A write to the whole variable, or to a slot the read takes (or a
+        # container above it), replaces whatever an older assignment put
+        # there; a write to another slot leaves this one alone.
+        return (0) if $chain eq ''
+            || ($read ne '' && index($read, $chain) == 0);
+    }
+    return ();
+}
+
+# Is this variable tainted at ($sub, $line), for a read of $read?
 sub _var_tainted {
-    my ($self, $vid, $sub, $line, $depth) = @_;
+    my ($self, $vid, $sub, $line, $depth, $read) = @_;
     $line = 0 unless defined $line;
+    $read = '' unless defined $read;
     return (0) if $depth > $MAX_HOPS;
 
     # A validation guard earlier in the file makes the variable safe.
@@ -600,50 +651,56 @@ sub _var_tainted {
     if (my $perm = $self->{perm_tainted}{$vid}) {
         my $path = [ $self->_step($perm->{witness}, 'source',
             $perm->{description} // "user input reaches $perm->{via}") ];
-        return (1, $perm->{witness}, $perm->{via}, $path);
+        return (1, $perm->{witness}, $perm->{via}, $path, '');
     }
 
-    my $key = join(':', $vid, $sub // '', $line);
+    my $key = join(':', $vid, $sub // '', $line, $read);
     return @{ $self->{vmemo}{$key} } if exists $self->{vmemo}{$key};
     $self->{vmemo}{$key} = [0];
 
     my $all = $self->{assign_by_var}{$vid} || [];
 
     # The most recent assignment before this use, in the same subroutine.
-    my @same = grep {
+    my @same = sort {
+        ($b->{line} // 0) <=> ($a->{line} // 0) || $b->{id} <=> $a->{id}
+    } grep {
         defined $sub && defined $_->{sub} && $_->{sub} == $sub
             && (defined $_->{line} ? $_->{line} <= $line : 0)
     } @$all;
     if (@same) {
-        my ($latest) = sort {
-            ($b->{line} // 0) <=> ($a->{line} // 0) || $b->{id} <=> $a->{id}
-        } @same;
-        my @res = $self->_owner('assignment', $latest->{id}, $depth);
-        $self->{vmemo}{$key} = \@res;
-        return @res;
+        my @res = $self->_from_assignments(\@same, $read, $depth);
+        if (@res) {
+            $self->{vmemo}{$key} = \@res;
+            return @res;
+        }
     }
 
-    # A parameter of this subroutine.
+    # A parameter of this subroutine.  The argument's taint sits at a slot of
+    # the parameter, so the read has to reach that slot.
     if (defined $sub && exists $self->{param_pos}{ $sub . ':' . $vid }) {
         my $pos = $self->{param_pos}{ $sub . ':' . $vid };
         my @res = $self->_param_tainted($sub, $pos, $depth + 1);
         if ($res[0]) {
-            $self->{vmemo}{$key} = \@res;
-            return @res;
+            my $here = _slot_under(defined $res[4] ? $res[4] : '', $read);
+            if (defined $here) {
+                $res[4] = $here;
+                $self->{vmemo}{$key} = \@res;
+                return @res;
+            }
         }
     }
 
     # Any assignment anywhere (package variables, other subroutines).
-    my @before = grep { (defined $_->{line} ? $_->{line} : 0) <= $line } @$all;
-    my @pool = @before ? @before : @$all;
-    for my $a (sort {
+    my @before = grep {
+        (defined $_->{line} ? $_->{line} : 0) <= $line
+    } @$all;
+    my @pool = sort {
         ($b->{line} // 0) <=> ($a->{line} // 0) || $b->{id} <=> $a->{id}
-    } @pool) {
-        my @res = $self->_owner('assignment', $a->{id}, $depth);
-        if ($res[0]) {
-            $self->{vmemo}{$key} = \@res;
-            return @res;
-        }
+    } (@before ? @before : @$all);
+    my @res = $self->_from_assignments(\@pool, $read, $depth);
+    if (@res) {
+        $self->{vmemo}{$key} = \@res;
+        return @res;
     }
 
     $self->{vmemo}{$key} = [0];
@@ -712,7 +769,7 @@ sub _owner {
         my $witness = $owner->{node} // $owner->{value};
         my $path = [ $self->_step($witness, 'source', $owner->{source}) ];
         $self->{memo}{$key} =
-            [ 1, $witness, $self->{var_names}{ $owner->{var} }, $path ];
+            [ 1, $witness, $self->{var_names}{ $owner->{var} }, $path, '' ];
         return @{ $self->{memo}{$key} };
     }
 
@@ -734,9 +791,10 @@ sub _owner {
 
     for my $ref (@{ $self->{owner_refs}{$key} || [] }) {
         next if defined $ref->{node} && $invocant{ $ref->{node} };
-        my $vid = $ref->{var};
-        my ($tainted, $witness, $via, $path) =
-            $self->_var_tainted($vid, $owner->{sub}, $line, $depth);
+        my $vid  = $ref->{var};
+        my $slot = defined $ref->{node} ? $self->{read_handle}{ $ref->{node} } : undef;
+        my ($tainted, $witness, $via, $path, $inner) =
+            $self->_var_tainted($vid, $owner->{sub}, $line, $depth, $slot);
         next unless $tainted;
 
         my @path = @{ $path || [] };
@@ -744,22 +802,25 @@ sub _owner {
             my $name = $self->{var_names}{$vid} // 'a value';
             $self->_append(\@path, $ref->{node}, 'interpolation',
                 "$name is interpolated into a string");
+            # The string holds whatever the slot holds, whatever its shape.
+            $inner = '';
         }
         $self->_append_owner(\@path, $kind, $owner);
 
         $via //= $self->{var_names}{$vid};
-        $self->{memo}{$key} = [ 1, $witness, $via, \@path ];
+        $self->{memo}{$key} = [ 1, $witness, $via, \@path, $inner // '' ];
         return @{ $self->{memo}{$key} };
     }
 
     for my $cid (split /,/, ($owner->{nested_calls} // '')) {
         next unless length $cid;
-        my ($tainted, $witness, $via, $path) = $self->_call_tainted($cid, $depth);
+        my ($tainted, $witness, $via, $path, $inner) =
+            $self->_call_tainted($cid, $depth);
         if ($tainted) {
             my @path = @{ $path || [] };
             $self->_append_owner(\@path, $kind, $owner);
             $via //= $self->{var_names}{ $owner->{var} };
-            $self->{memo}{$key} = [ 1, $witness, $via, \@path ];
+            $self->{memo}{$key} = [ 1, $witness, $via, \@path, $inner // '' ];
             return @{ $self->{memo}{$key} };
         }
     }
@@ -780,7 +841,7 @@ sub _call_tainted {
 
     if (my $src = $self->{source_node}{ $call->{node} }) {
         my $path = [ $self->_step($call->{node}, 'source', $src->{description}) ];
-        $self->{memo}{$key} = [ 1, $call->{node}, $src->{description}, $path ];
+        $self->{memo}{$key} = [ 1, $call->{node}, $src->{description}, $path, '' ];
         return @{ $self->{memo}{$key} };
     }
 

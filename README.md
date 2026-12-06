@@ -366,7 +366,12 @@ A work-list dataflow over the extracted facts:
 * **Propagation**: through assignments, string interpolation, list
   construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
-  arguments through.
+  arguments through. Hash and array slots are tracked separately: taint
+  stored in `$h{path}` reaches a read of `$h{path}` but not `$h{sql}`, while
+  reading the container as a whole (passing `%h` to a sink) still sees the
+  taint inside it. This is why SQL assembled from schema-checked identifiers
+  and bound values is not reported just because the query object also holds
+  the path of the file it was read from.
 * **Cross-file calls**: a call to a name imported with `use Module qw(name)`
   resolves to that module's subroutine, even when another module in the tree
   defines the same name, and `Module::sub(...)` resolves to the
@@ -488,7 +493,7 @@ query that does not select a location, a source and a sink.
 | `CallArgument` | `node`, `call`, `position`, `text`, `value`, `call_name`, `sub`, `file`, `line` |
 | `Variable` | `name`, `sigil`, `base`, `scope`, `scope_kind`, `kind`, `package`, `entity`, `file`, `line`, `accesses` |
 | `VarAccess` | `var`, `name`, `mode`, `handle`, `sub`, `file`, `line`, `col`, `node` |
-| `Assignment` | `var`, `name`, `op`, `lhs_node`, `rhs_node`, `value`, `sanitized`, `sub`, `file`, `line`, `statement` |
+| `Assignment` | `var`, `name`, `op`, `lhs_node`, `lhs_handle`, `rhs_node`, `value`, `sanitized`, `sub`, `file`, `line`, `statement` |
 | `StringLiteral` | `node`, `quote`, `value`, `interpolates`, `file`, `line` |
 | `Interpolation` | `string`, `var`, `name`, `handle`, `offset`, `file`, `line`, `col`, `node` |
 | `Sub` | `node`, `name`, `package`, `prototype`, `anonymous`, `is_method`, `nparams`, `body`, `file`, `line`, `col` |
@@ -548,6 +553,15 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   variable is tainted at a use if the most recent preceding assignment in the
   same sub (or a parameter, or a package-level assignment) is tainted. There
   is no CFG, so branches and loops are approximated.
+* **Container slots are matched textually, not evaluated.** Taint is attached
+  to the subscript chain as written, so `$h{file}` taints reads of
+  `$h{file}` and a read of the whole `$h` sees any slot. Two spellings of the
+  same element do not line up: `$h{'file'}`, `$h{ file }` and `$h->{file}` are
+  different slots from `$h{file}`, and a flow between them is not reported.
+  Keys are not evaluated either: `$h{$k}` is tracked as the literal chain
+  `{$k}`, so a value stored through a computed key is not followed to a read
+  with a literal key (or the reverse), and two computed keys match only when
+  their source text is identical.
 * **Interprocedural depth is limited to ten call hops.** Depth counts hand-offs
   between subroutines, not evaluation steps: reading a variable's own
   assignment, or a call's own argument expression, is free, so a straight chain
@@ -595,10 +609,11 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-326 assertions across twenty-six files: the interpolation scanner, the extractor's
+349 assertions across twenty-seven files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
-bound SQL parameters, validated input and multi-argument `system`), the
+bound SQL parameters, validated input, multi-argument `system` and a value
+kept in the hash slot it was stored in), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
@@ -625,14 +640,16 @@ baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,053 lines of Perl in about 3 seconds, most of it PPI parsing. It
-reports four findings, all expected rather than bugs: the `-o` output path
+extracts 6,153 lines of Perl in about 3 seconds, most of it PPI parsing. It
+reports three findings, all expected rather than bugs: the `-o` output path
 passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:437`), a baseline log named on
-the command line (`CLI.pm:410`), a query file taken from `@argv`
-(`CodeQL4Perl/QL.pm:195`), and that file's text reaching the SQL string
-prepared in `CodeQL4Perl/Engine.pm:50`. Every one is a file the tool is asked
-to read, compile or write by the person running it, not a value from a remote
-request.
+the command line (`CLI.pm:410`), and a query file taken from `@argv`
+(`CodeQL4Perl/QL.pm:212`). Every one is a file the tool is asked to read or
+write by the person running it, not a value from a remote request. The SQL
+prepared in `CodeQL4Perl/Engine.pm:50` is not reported: it is assembled from
+relation, variable and column names checked against the schema plus `?`
+placeholders, and the taint that reaches the query object sits in its `file`
+slot (`$query->{file}`), which the compiler never reads.
 
 ### Fuzzing
 

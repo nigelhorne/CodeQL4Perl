@@ -1,0 +1,778 @@
+{
+   "$schema" : "https://json.schemastore.org/sarif-2.1.0.json",
+   "runs" : [
+      {
+         "columnKind" : "unicodeCodePoints",
+         "invocations" : [
+            {
+               "executionSuccessful" : true,
+               "toolExecutionNotifications" : []
+            }
+         ],
+         "results" : [
+            {
+               "codeFlows" : [
+                  {
+                     "threadFlows" : [
+                        {
+                           "locations" : [
+                              {
+                                 "executionOrder" : 1,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "command line arguments @ARGV"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 34,
+                                          "endLine" : 212,
+                                          "startColumn" : 33,
+                                          "startLine" : 212
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 2,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 2 to _analyze()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 41,
+                                          "endLine" : 226,
+                                          "startColumn" : 40,
+                                          "startLine" : 226
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 3,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "bound to parameter $opt of _analyze()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 26,
+                                          "endLine" : 343,
+                                          "startColumn" : 22,
+                                          "startLine" : 343
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 4,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 1 to _load_baseline()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 38,
+                                          "endLine" : 390,
+                                          "startColumn" : 34,
+                                          "startLine" : 390
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 5,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "bound to parameter $path of _load_baseline()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 22,
+                                          "endLine" : 408,
+                                          "startColumn" : 17,
+                                          "startLine" : 408
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 6,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "file path opened from untrusted data"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 28,
+                                          "endLine" : 410,
+                                          "startColumn" : 23,
+                                          "startLine" : 410
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              }
+                           ]
+                        }
+                     ]
+                  }
+               ],
+               "level" : "error",
+               "locations" : [
+                  {
+                     "physicalLocation" : {
+                        "artifactLocation" : {
+                           "uri" : "CodeQL4Perl/CLI.pm"
+                        },
+                        "region" : {
+                           "endColumn" : 9,
+                           "endLine" : 410,
+                           "startColumn" : 5,
+                           "startLine" : 410
+                        }
+                     }
+                  }
+               ],
+               "message" : {
+                  "text" : "Path traversal: user input '%opt' controls the file path used by open()"
+               },
+               "partialFingerprints" : {
+                  "codeql4perl/v1" : "0e6185f3b7238892dc1319531362eacf",
+                  "primaryLocationLineHash" : "0e6185f3b7238892dc1319531362eacf:1"
+               },
+               "ruleId" : "perl/path-traversal",
+               "ruleIndex" : 5
+            },
+            {
+               "codeFlows" : [
+                  {
+                     "threadFlows" : [
+                        {
+                           "locations" : [
+                              {
+                                 "executionOrder" : 1,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "command line arguments @ARGV"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 34,
+                                          "endLine" : 212,
+                                          "startColumn" : 33,
+                                          "startLine" : 212
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 2,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 2 to _analyze()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 41,
+                                          "endLine" : 226,
+                                          "startColumn" : 40,
+                                          "startLine" : 226
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 3,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "bound to parameter $opt of _analyze()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 26,
+                                          "endLine" : 343,
+                                          "startColumn" : 22,
+                                          "startLine" : 343
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 4,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 2 to _emit()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 30,
+                                          "endLine" : 395,
+                                          "startColumn" : 26,
+                                          "startLine" : 395
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 5,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "bound to parameter $output of _emit()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 31,
+                                          "endLine" : 435,
+                                          "startColumn" : 24,
+                                          "startLine" : 435
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 6,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "file path opened from untrusted data"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 34,
+                                          "endLine" : 437,
+                                          "startColumn" : 27,
+                                          "startLine" : 437
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              }
+                           ]
+                        }
+                     ]
+                  }
+               ],
+               "level" : "error",
+               "locations" : [
+                  {
+                     "physicalLocation" : {
+                        "artifactLocation" : {
+                           "uri" : "CodeQL4Perl/CLI.pm"
+                        },
+                        "region" : {
+                           "endColumn" : 13,
+                           "endLine" : 437,
+                           "startColumn" : 9,
+                           "startLine" : 437
+                        }
+                     }
+                  }
+               ],
+               "message" : {
+                  "text" : "Path traversal: user input '%opt' controls the file path used by open()"
+               },
+               "partialFingerprints" : {
+                  "codeql4perl/v1" : "30b4b324fdd8808586c6422d3b307952",
+                  "primaryLocationLineHash" : "30b4b324fdd8808586c6422d3b307952:1"
+               },
+               "ruleId" : "perl/path-traversal",
+               "ruleIndex" : 5
+            },
+            {
+               "codeFlows" : [
+                  {
+                     "threadFlows" : [
+                        {
+                           "locations" : [
+                              {
+                                 "executionOrder" : 1,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "command line arguments @ARGV"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 30,
+                                          "endLine" : 238,
+                                          "startColumn" : 29,
+                                          "startLine" : 238
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 2,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 1 to shift()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 37,
+                                          "endLine" : 243,
+                                          "startColumn" : 32,
+                                          "startLine" : 243
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 3,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "shift() passes the value through"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 31,
+                                          "endLine" : 243,
+                                          "startColumn" : 26,
+                                          "startLine" : 243
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 4,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "passed as argument 1 to parse_file()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 60,
+                                          "endLine" : 255,
+                                          "startColumn" : 49,
+                                          "startLine" : 255
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 5,
+                                 "importance" : "important",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "bound to parameter $file of parse_file()"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/QL.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 22,
+                                          "endLine" : 211,
+                                          "startColumn" : 17,
+                                          "startLine" : 211
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              },
+                              {
+                                 "executionOrder" : 6,
+                                 "importance" : "essential",
+                                 "location" : {
+                                    "message" : {
+                                       "text" : "file path opened from untrusted data"
+                                    },
+                                    "physicalLocation" : {
+                                       "artifactLocation" : {
+                                          "uri" : "CodeQL4Perl/QL.pm"
+                                       },
+                                       "region" : {
+                                          "endColumn" : 28,
+                                          "endLine" : 212,
+                                          "startColumn" : 23,
+                                          "startLine" : 212
+                                       }
+                                    }
+                                 },
+                                 "nestingLevel" : 0
+                              }
+                           ]
+                        }
+                     ]
+                  }
+               ],
+               "level" : "error",
+               "locations" : [
+                  {
+                     "physicalLocation" : {
+                        "artifactLocation" : {
+                           "uri" : "CodeQL4Perl/QL.pm"
+                        },
+                        "region" : {
+                           "endColumn" : 9,
+                           "endLine" : 212,
+                           "startColumn" : 5,
+                           "startLine" : 212
+                        }
+                     }
+                  }
+               ],
+               "message" : {
+                  "text" : "Path traversal: user input '@argv' controls the file path used by open()"
+               },
+               "partialFingerprints" : {
+                  "codeql4perl/v1" : "87edbdc175be24aea6f60cfaa26e8bb8",
+                  "primaryLocationLineHash" : "87edbdc175be24aea6f60cfaa26e8bb8:1"
+               },
+               "ruleId" : "perl/path-traversal",
+               "ruleIndex" : 5
+            }
+         ],
+         "tool" : {
+            "driver" : {
+               "informationUri" : "https://codeql.github.com/",
+               "name" : "CodeQL4Perl",
+               "rules" : [
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input is evaluated as Perl code (string eval, do or require of a variable)."
+                     },
+                     "help" : {
+                        "markdown" : "**Code injection**\n\nUntrusted input is evaluated as Perl code (string eval, do or require of a variable).\n",
+                        "text" : "Code injection\n\nUntrusted input is evaluated as Perl code (string eval, do or require of a variable).\n"
+                     },
+                     "id" : "perl/code-injection",
+                     "name" : "Code injection",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-95"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Code injection"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input reaches a shell command, letting an attacker run arbitrary commands."
+                     },
+                     "help" : {
+                        "markdown" : "**Shell command injection**\n\nUntrusted input reaches a shell command, letting an attacker run arbitrary commands.\n",
+                        "text" : "Shell command injection\n\nUntrusted input reaches a shell command, letting an attacker run arbitrary commands.\n"
+                     },
+                     "id" : "perl/command-injection",
+                     "name" : "Shell command injection",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-78"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Shell command injection"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input is used as a printf/sprintf format string."
+                     },
+                     "help" : {
+                        "markdown" : "**Format string**\n\nUntrusted input is used as a printf/sprintf format string.\n",
+                        "text" : "Format string\n\nUntrusted input is used as a printf/sprintf format string.\n"
+                     },
+                     "id" : "perl/format-string",
+                     "name" : "Format string",
+                     "properties" : {
+                        "precision" : "medium",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-134"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Format string"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "A password, secret, key or token is assigned a literal value."
+                     },
+                     "help" : {
+                        "markdown" : "**Hard-coded credentials**\n\nA password, secret, key or token is assigned a literal value.\n",
+                        "text" : "Hard-coded credentials\n\nA password, secret, key or token is assigned a literal value.\n"
+                     },
+                     "id" : "perl/hardcoded-credentials",
+                     "name" : "Hard coded credentials",
+                     "properties" : {
+                        "precision" : "medium",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-798"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Hard-coded credentials"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "warning"
+                     },
+                     "fullDescription" : {
+                        "text" : "A value that looks like a token, password, salt or key is generated with Perl's rand(), which is not cryptographically secure."
+                     },
+                     "help" : {
+                        "markdown" : "**Insecure randomness**\n\nA value that looks like a token, password, salt or key is generated with Perl's rand(), which is not cryptographically secure.\n",
+                        "text" : "Insecure randomness\n\nA value that looks like a token, password, salt or key is generated with Perl's rand(), which is not cryptographically secure.\n"
+                     },
+                     "id" : "perl/insecure-randomness",
+                     "name" : "Insecure randomness",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "5.5",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-338"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Insecure randomness"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input controls a filesystem path, allowing access to files outside the intended directory."
+                     },
+                     "help" : {
+                        "markdown" : "**Path traversal**\n\nUntrusted input controls a filesystem path, allowing access to files outside the intended directory.\n",
+                        "text" : "Path traversal\n\nUntrusted input controls a filesystem path, allowing access to files outside the intended directory.\n"
+                     },
+                     "id" : "perl/path-traversal",
+                     "name" : "Path traversal",
+                     "properties" : {
+                        "precision" : "medium",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-22"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Path traversal"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "warning"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input becomes part of a compiled regular expression, allowing pattern injection or catastrophic backtracking."
+                     },
+                     "help" : {
+                        "markdown" : "**Regular expression injection**\n\nUntrusted input becomes part of a compiled regular expression, allowing pattern injection or catastrophic backtracking.\n",
+                        "text" : "Regular expression injection\n\nUntrusted input becomes part of a compiled regular expression, allowing pattern injection or catastrophic backtracking.\n"
+                     },
+                     "id" : "perl/regex-injection",
+                     "name" : "Regular expression injection",
+                     "properties" : {
+                        "precision" : "medium",
+                        "security-severity" : "5.5",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-1333",
+                           "external/cwe/cwe-730"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Regular expression injection"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input is interpolated into a SQL statement."
+                     },
+                     "help" : {
+                        "markdown" : "**SQL injection**\n\nUntrusted input is interpolated into a SQL statement.\n",
+                        "text" : "SQL injection\n\nUntrusted input is interpolated into a SQL statement.\n"
+                     },
+                     "id" : "perl/sql-injection",
+                     "name" : "SQL injection",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-89"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "SQL injection"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "error"
+                     },
+                     "fullDescription" : {
+                        "text" : "Untrusted input is deserialized, which can instantiate arbitrary objects and run their destructors."
+                     },
+                     "help" : {
+                        "markdown" : "**Unsafe deserialization**\n\nUntrusted input is deserialized, which can instantiate arbitrary objects and run their destructors.\n",
+                        "text" : "Unsafe deserialization\n\nUntrusted input is deserialized, which can instantiate arbitrary objects and run their destructors.\n"
+                     },
+                     "id" : "perl/unsafe-deserialization",
+                     "name" : "Unsafe deserialization",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "8.0",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-502"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "Unsafe deserialization"
+                     }
+                  },
+                  {
+                     "defaultConfiguration" : {
+                        "level" : "warning"
+                     },
+                     "fullDescription" : {
+                        "text" : "chmod() gives a file world-writable or world-readable permissions."
+                     },
+                     "help" : {
+                        "markdown" : "**World-writable file**\n\nchmod() gives a file world-writable or world-readable permissions.\n",
+                        "text" : "World-writable file\n\nchmod() gives a file world-writable or world-readable permissions.\n"
+                     },
+                     "id" : "perl/world-writable-file",
+                     "name" : "World writable file",
+                     "properties" : {
+                        "precision" : "high",
+                        "security-severity" : "5.5",
+                        "tags" : [
+                           "security",
+                           "external/cwe/cwe-732"
+                        ]
+                     },
+                     "relationships" : [],
+                     "shortDescription" : {
+                        "text" : "World-writable file"
+                     }
+                  }
+               ],
+               "semanticVersion" : "1.0.0",
+               "version" : "1.0.0"
+            }
+         }
+      }
+   ],
+   "version" : "2.1.0"
+}
+

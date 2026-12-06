@@ -580,6 +580,9 @@ sub _record_assignment {
     my $id = $self->{db}->insert('assignments', {
         var        => $decl->{var},
         lhs_node   => $decl->{node},
+        # The subscript chain assigned ($h{k} -> '{k}'): taint follows the
+        # slot, not the whole container.
+        lhs_handle => defined $decl->{handle} ? $decl->{handle} : '',
         rhs_node   => $rhs->{node},
         value      => $rhs->{value} // $rhs->{node},
         op         => $op,
@@ -592,9 +595,10 @@ sub _record_assignment {
         nested_calls => join(',', @{ $rhs->{calls} }),
     });
     my $refs = $rhs->{refs};
-    # Compound assignment reads the old value as well ('for' is not one).
+    # Compound assignment reads the old value as well: `$x .= $y` reads $x,
+    # while `$x = $y` replaces it.  ('for' and 'getoptions' are neither.)
     $refs = [ @$refs, { var => $decl->{var}, node => $decl->{node}, kind => 'variable' } ]
-        if $op =~ /=$/;
+        if $op ne '=' && $op =~ /=$/;
     $self->_refs('assignment', $id, $refs);
     $self->_mark_assignment_calls($id, $decl->{var}, $rhs->{calls});
     $self->{counts}{assignments}++;
@@ -873,6 +877,7 @@ sub _assignment {
             my ($vnode, $vid) = $self->_var_ref($el, $snode, $ctx, $handle, 'write');
             push @declared, {
                 name => $el->content, node => $vnode, var => $vid, sym => $el,
+                handle => $handle,
             };
             $i = $next;
             next;

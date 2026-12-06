@@ -127,6 +127,7 @@ our @TABLES = (
         id           INTEGER PRIMARY KEY,
         var          INTEGER,
         lhs_node     INTEGER,
+        lhs_handle   TEXT,
         rhs_node     INTEGER,
         op           TEXT,
         sub          INTEGER,
@@ -357,7 +358,7 @@ our @VIEWS = (
 
     q{CREATE VIEW Assignment AS
       SELECT s.id, s.statement AS entity, s.var, v.name AS name, s.op,
-             s.lhs_node, s.rhs_node, s.value, s.sanitized, s.sub,
+             s.lhs_node, s.lhs_handle, s.rhs_node, s.value, s.sanitized, s.sub,
              f.path AS file, s.line, s.statement
       FROM assignments s
       JOIN variables v ON v.id = s.var

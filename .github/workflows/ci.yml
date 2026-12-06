@@ -12,12 +12,13 @@ jobs:
     name: Tests and self-analysis (Perl ${{ matrix.perl-version }})
     runs-on: ubuntu-latest
     strategy:
-      # Both versions matter: see both before deciding which is at fault.
+      # Every version matters: see them all before deciding which is at fault.
       fail-fast: false
       matrix:
         perl-version:
           - '5.38'
           - '5.42'
+          - '5.44'
     steps:
       # v7 initialises the local repository with the remote's object format;
       # this repository uses SHA-256, which earlier versions cannot fetch.

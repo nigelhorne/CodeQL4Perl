@@ -34,11 +34,13 @@ use warnings;
 
 our $VERSION = '1.0.0';
 
-# Functions that neutralise taint for our sinks.
-our %SANITIZER = map { $_ => 1 } qw(
-    quotemeta int abs looks_like_number basename uri_escape uri_escape_utf8
-    encode_entities escapeHTML escape_html html_escape quote
-);
+use CodeQL4Perl::Extractor ();
+
+# Functions that neutralise taint for particular sink kinds.  This is the
+# extractor's table (name => [kinds protected]), shared so the two cannot drift
+# apart.
+our %SANITIZER;
+*SANITIZER = \%CodeQL4Perl::Extractor::SANITIZER;
 
 # Interprocedural hops followed before a flow is given up.  A hop is a call
 # into a callee (its return statements) or out to a caller (its arguments), not
@@ -63,12 +65,16 @@ sub run {
 
     my %flows;
     for my $sweep (1 .. $MAX_SWEEPS) {
-        $self->{memo} = {};
-        $self->{vmemo} = {};
-        $self->{pmemo} = {};
+        # What a sanitiser clears depends on the sink, so results are
+        # memoised per sink kind.
+        $self->{memos} = {};
         my $added = 0;
 
         for my $sink (@{ $self->{sinks} }) {
+            my $memos = $self->{memos}{ $sink->{kind} } ||=
+                { memo => {}, vmemo => {}, pmemo => {} };
+            @$self{qw(memo vmemo pmemo)} = @$memos{qw(memo vmemo pmemo)};
+            $self->{sink_kind} = $sink->{kind};
             my ($tainted, $witness, $via, $path) = $self->_sink_tainted($sink);
             next unless $tainted;
             next unless defined $witness;
@@ -244,7 +250,7 @@ sub _load {
     }
 
     for my $row (@{ $db->select_all(
-        'SELECT a.id, a.call, a.position, a.node, a.value, a.text, a.sanitized,
+        'SELECT a.id, a.call, a.position, a.node, a.value, a.text, a.sanitized, a.sanitizes,
                 a.source, a.nested_calls, c.sub AS sub
          FROM call_args a JOIN calls c ON c.id = a.call') }) {
         my $call = $self->{calls}{ $row->{call} } or next;
@@ -253,7 +259,7 @@ sub _load {
     }
 
     for my $row (@{ $db->select_all(
-        'SELECT id, var, line, sub, sanitized, source, nested_calls, value,
+        'SELECT id, var, line, sub, sanitized, sanitizes, source, nested_calls, value,
                 statement, rhs_node, lhs_handle
          FROM assignments') }) {
         push @{ $self->{assign_by_var}{ $row->{var} } }, $row;
@@ -292,7 +298,7 @@ sub _load {
         'SELECT id, node, kind, description, arg_index, call, line
          FROM taint_sinks ORDER BY id');
 
-    for my $row (@{ $db->select_all('SELECT id, sub, sanitized, source, nested_calls
+    for my $row (@{ $db->select_all('SELECT id, sub, sanitized, sanitizes, source, nested_calls
                                      FROM returns') }) {
         next unless defined $row->{sub};    # a return outside any subroutine
         push @{ $self->{returns_by_sub}{ $row->{sub} } }, $row;
@@ -759,7 +765,8 @@ sub _owner {
 
     return (0) unless $owner;
 
-    if ($owner->{sanitized}) {
+    if (CodeQL4Perl::Extractor::sanitizes_kind(
+            $owner->{sanitized}, $owner->{sanitizes}, $self->{sink_kind})) {
         $self->{memo}{$key} = [0];
         return (0);
     }
@@ -845,7 +852,12 @@ sub _call_tainted {
         return @{ $self->{memo}{$key} };
     }
 
-    return (0) if $SANITIZER{ $call->{name} };
+    if (defined $call->{name}
+        && CodeQL4Perl::Extractor::sanitizer_kinds($call->{name})) {
+        my $kinds = CodeQL4Perl::Extractor::sanitizer_kinds($call->{name});
+        return (0) if CodeQL4Perl::Extractor::sanitizes_kind(
+            1, $kinds, $self->{sink_kind});
+    }
 
     # A user subroutine: taint comes back through its return statements.
     if (defined $call->{target}) {

@@ -61,11 +61,54 @@ delete @BUILTIN{qw(
     while until for foreach given when default continue package
 )};
 
-# Functions that make their input safe for a class of sinks.
-our %SANITIZER = map { $_ => 1 } qw(
-    quotemeta int abs looks_like_number basename uri_escape uri_escape_utf8
-    encode_entities escapeHTML escape_html html_escape quote
+# Functions that make their input safe for particular classes of sink.  Each
+# value lists the taint kinds (see @SINKS) the function neutralises; '*' means
+# every kind.  A sanitiser only protects the sinks it is meant for: quotemeta
+# does nothing for a path, and an HTML escaper protects none of these sinks, so
+# HTML escapers (encode_entities, escapeHTML, ...) are deliberately absent and
+# are treated as ordinary pass-through calls.
+our %SANITIZER = (
+    quotemeta         => [qw(RegexInjection CommandInjection PathTraversal)],
+    int               => ['*'],
+    abs               => ['*'],
+    looks_like_number => ['*'],
+    basename          => ['PathTraversal'],
+    uri_escape        => [qw(CommandInjection SqlInjection)],
+    uri_escape_utf8   => [qw(CommandInjection SqlInjection)],
+    quote             => ['SqlInjection'],
 );
+
+# The kinds a sanitising function protects, as a comma-separated string
+# ('*' for all), or undef when the name is not a sanitiser.
+sub sanitizer_kinds {
+    my ($class_or_name, $name) = @_;
+    $name = $class_or_name if @_ == 1;
+    my $kinds = defined $name ? $SANITIZER{$name} : undef;
+    return undef unless $kinds && @$kinds;
+    return join ',', @$kinds;
+}
+
+# Union of comma-separated kind lists; '*' absorbs everything.
+sub _kinds_union {
+    my @kinds = grep { length } map { split /,/ } grep { defined } @_;
+    return '' unless @kinds;
+    return '*' if grep { $_ eq '*' } @kinds;
+    my %seen;
+    return join ',', sort grep { !$seen{$_}++ } @kinds;
+}
+
+# Whether a stored `sanitizes` value protects a sink of the given kind.  A
+# flag with no kind list (a database written before kinds were recorded)
+# protects every kind.
+sub sanitizes_kind {
+    my ($flag, $sanitizes, $kind) = @_;
+    return 0 unless $flag;
+    return 1 unless defined $sanitizes && length $sanitizes;
+    for my $k (split /,/, $sanitizes) {
+        return 1 if $k eq '*' || (defined $kind && $k eq $kind);
+    }
+    return 0;
+}
 
 # Functions whose result is made of their arguments: taint in an argument
 # taints the result.  Anything not listed here is treated as a pass-through
@@ -104,7 +147,8 @@ our @SINKS = (
     [ opendir => { args => [1], kind => 'PathTraversal' } ],
     [ stat    => { args => [0], kind => 'PathTraversal' } ],
     [ lstat   => { args => [0], kind => 'PathTraversal' } ],
-    [ utime   => { args => [1], kind => 'PathTraversal' } ],
+    # utime ATIME, MTIME, LIST: the files are everything after the two times.
+    [ utime   => { args => 'rest', from => 2, kind => 'PathTraversal' } ],
 
     [ thaw     => { args => [0], kind => 'UnsafeDeserialization' } ],
     [ retrieve => { args => [0], kind => 'UnsafeDeserialization' } ],
@@ -591,6 +635,7 @@ sub _record_assignment {
         line       => $line,
         statement  => $snode,
         sanitized  => $rhs->{sanitized} ? 1 : 0,
+        sanitizes  => $rhs->{sanitized} ? $rhs->{sanitizes} : undef,
         source     => $rhs->{source},
         nested_calls => join(',', @{ $rhs->{calls} }),
     });
@@ -625,6 +670,7 @@ sub _visit_break {
         file  => $self->{file_id},
         line  => $line,
         sanitized => $region ? ($region->{sanitized} ? 1 : 0) : 0,
+        sanitizes => $region && $region->{sanitized} ? $region->{sanitizes} : undef,
         source => $region ? $region->{source} : undef,
         nested_calls => $region ? join(',', @{ $region->{calls} }) : '',
     });
@@ -1002,8 +1048,10 @@ sub _region {
                 $self->_sinks_for_call($cid, $cnode, $name, 0, $args, $ctx);
 
                 # A sanitising call that wraps the whole region cleans it.
-                if ($SANITIZER{$name} && @$args == 1 && $next_i >= @els) {
+                my $kinds = sanitizer_kinds($name);
+                if (defined $kinds && @$args == 1 && $next_i >= @els) {
                     $info->{sanitized} = 1;
+                    $info->{sanitizes} = _kinds_union($info->{sanitizes}, $kinds);
                 }
                 $i = $next_i;
                 ($prev, $prev_node) = ($el, $cnode);
@@ -1094,7 +1142,10 @@ sub _region {
             push @{ $info->{refs} }, @{ $rinfo->{refs} };
             push @{ $info->{calls} }, @{ $rinfo->{calls} };
             $info->{value} //= $rinfo->{node};
-            $info->{sanitized} = 1 if $rinfo->{sanitized};
+            if ($rinfo->{sanitized}) {
+                $info->{sanitized} = 1;
+                $info->{sanitizes} = _kinds_union($info->{sanitizes}, $rinfo->{sanitizes});
+            }
             $i++;
             ($prev, $prev_node) = ($el, $rinfo->{node});
             next;
@@ -1138,7 +1189,10 @@ sub _region {
             my $sub = $self->_region(\@inner, $node, $ctx);
             push @{ $info->{refs} }, @{ $sub->{refs} };
             push @{ $info->{calls} }, @{ $sub->{calls} };
-            $info->{sanitized} = 1 if $sub->{sanitized};
+            if ($sub->{sanitized}) {
+                $info->{sanitized} = 1;
+                $info->{sanitizes} = _kinds_union($info->{sanitizes}, $sub->{sanitizes});
+            }
             if (defined $sub->{value}) {
                 $info->{value} //= $sub->{value};
                 $prev_node = $sub->{value};
@@ -1376,6 +1430,7 @@ sub _record_call {
             value        => $info->{value} // $info->{node},
             text         => $info->{text},
             sanitized    => $info->{sanitized} ? 1 : 0,
+            sanitizes    => $info->{sanitized} ? $info->{sanitizes} : undef,
             source       => $info->{source},
             nested_calls => join(',', @{ $info->{calls} }),
         });
@@ -1663,6 +1718,9 @@ sub _sinks_for_call {
         if ($spec->{args} eq 'all') {
             @positions = (0 .. ($nargs ? $nargs - 1 : 0));
         }
+        elsif ($spec->{args} eq 'rest') {
+            @positions = ($spec->{from} .. $nargs - 1);
+        }
         elsif ($spec->{args} eq 'command') {
             # system() and exec() only invoke a shell with a single argument
             # (or with an explicit shell as the program).
@@ -1895,7 +1953,9 @@ sub _regex_token {
         }
     }
 
-    return { node => $node, refs => \@refs, calls => \@calls, sanitized => $sanitized };
+    # A validation guard is not tied to one kind of sink.
+    return { node => $node, refs => \@refs, calls => \@calls,
+        sanitized => $sanitized, sanitizes => $sanitized ? '*' : undef };
 }
 
 sub _is_validating_pattern {

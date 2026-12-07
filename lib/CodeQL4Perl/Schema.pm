@@ -136,6 +136,7 @@ our @TABLES = (
         statement    INTEGER,
         value        INTEGER,
         sanitized    INTEGER NOT NULL DEFAULT 0,
+        sanitizes    TEXT,
         source       TEXT,
         nested_calls TEXT
     )},
@@ -167,6 +168,7 @@ our @TABLES = (
         text         TEXT,
         value        INTEGER,
         sanitized    INTEGER NOT NULL DEFAULT 0,
+        sanitizes    TEXT,
         source       TEXT,
         nested_calls TEXT
     )},
@@ -188,6 +190,7 @@ our @TABLES = (
         file         INTEGER,
         line         INTEGER,
         sanitized    INTEGER NOT NULL DEFAULT 0,
+        sanitizes    TEXT,
         source       TEXT,
         nested_calls TEXT
     )},

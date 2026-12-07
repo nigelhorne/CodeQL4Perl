@@ -60,10 +60,37 @@ ok(CodeQL4Perl::Extractor::sanitizes_kind(1, undef, 'SqlInjection'),
 ok(!CodeQL4Perl::Extractor::sanitizes_kind(0, '*', 'SqlInjection'),
     'an unset flag protects nothing');
 
-# utime ATIME, MTIME, LIST: the files are the arguments after the times.
-is_deeply(kinds_for('utime(undef, undef, $x);'), ['PathTraversal'],
-    'utime reports a tainted file');
-is_deeply(kinds_for('utime($x, $x, "/tmp/f");'), [],
-    'utime does not report tainted times');
+# The Assignment view exposes how much a sanitiser clears, so a query can tell
+# a path-only sanitiser from one that clears every kind.
+my $tmp = File::Temp->newdir(CLEANUP => 1);
+my $db  = CodeQL4Perl::Database->create("$tmp", overwrite => 1);
+my $ex  = CodeQL4Perl::Extractor->new(db => $db);
+$db->begin;
+$ex->extract_source('t.pl',
+    "my \$x = \$ARGV[0];\nmy \$path = basename(\$x);\nmy \$every = int(\$x);\n"
+    . "my \$quoted = \$dbh->quote(\$x);\nmy \$prefix = \$x;\n"
+    . "my \$mixed = \$prefix . \$dbh->quote(\$x);\n");
+$db->commit;
+my $rows = $db->select_all(
+    'SELECT name, sanitized, sanitizes FROM Assignment ORDER BY name');
+my ($every) = grep { $_->{name} eq '$every' } @$rows;
+my ($path)  = grep { $_->{name} eq '$path' }  @$rows;
+is($every->{sanitizes}, '*',
+    'the view shows a sanitiser that clears every kind');
+is($path->{sanitizes}, 'PathTraversal',
+    'the view shows a path-only sanitiser as such');
+is($path->{sanitized}, 1, 'the view still exposes the sanitised flag');
+my ($quoted) = grep { $_->{name} eq '$quoted' } @$rows;
+is($quoted->{sanitized}, 1, 'a method sanitiser marks the assignment sanitised');
+is($quoted->{sanitizes}, 'SqlInjection',
+    'a method sanitiser records the kinds it clears');
+my ($mixed) = grep { $_->{name} eq '$mixed' } @$rows;
+is($mixed->{sanitized}, 0,
+    'a sanitiser inside a larger expression does not clean the assignment');
+is_deeply(
+    kinds_for('my $p = $x; my $q = $p . $dbh->quote($x); $dbh->do($q);'),
+    ['SqlInjection'],
+    'a tainted prefix survives a method sanitiser later in the expression');
+$db->finish;
 
 done_testing;

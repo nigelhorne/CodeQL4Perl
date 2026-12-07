@@ -30,6 +30,18 @@ is_deeply(kinds_for('chmod(0644, "/tmp/a", $x);'), ['PathTraversal'],
     'chmod reports a tainted file later in the list');
 is_deeply(kinds_for('chmod($x, "/tmp/a");'), [],
     'chmod does not report a tainted mode');
+is_deeply(kinds_for('chmod(0644, "/tmp/a", $x, "/tmp/b");'), ['PathTraversal'],
+    'chmod reports a tainted file that is not the first file');
+is_deeply(kinds_for('chmod();'), [],
+    'chmod with no arguments reports nothing');
+
+# utime ATIME, MTIME, LIST: the files are everything after the two times.
+is_deeply(kinds_for('utime(undef, undef, $x);'), ['PathTraversal'],
+    'utime reports a tainted file');
+is_deeply(kinds_for('utime($x, $x, "/tmp/f");'), [],
+    'utime does not report tainted times');
+is_deeply(kinds_for('utime($x, $x);'), [],
+    'utime with no file list reports nothing');
 
 # printf [HANDLE] FORMAT, LIST: only the format is a sink.
 is_deeply(kinds_for('printf($x);'), ['FormatString'],

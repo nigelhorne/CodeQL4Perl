@@ -5,6 +5,7 @@ use lib 'lib';
 
 use File::Temp ();
 use File::Spec;
+use DBI ();
 use CodeQL4Perl::CLI;
 
 my $perl   = $^X;
@@ -103,6 +104,55 @@ my $dbdir = "$tmp/perl-db";
 
     my ($nodir, $nd) = cli('database', 'analyze', "$tmp/nope");
     is($nd, 1, 'a missing database is an error');
+}
+
+# --- stale schema -----------------------------------------------------
+# A database built with an older schema is refused with the fix, not a raw
+# "no such column" from the first SELECT that misses the new column.
+{
+    my $old = "$tmp/old-schema-db";
+    cli('database', 'create', $old, '--source-root', 't/fixtures/clean', '--quiet');
+    my $yml = "$old/codeql-database.yml";
+    open my $in, '<', $yml or die "open $yml: $!";
+    my $text = do { local $/; <$in> };
+    close $in;
+    $text =~ s/^schemaVersion:.*$/schemaVersion: 1.0/m
+        or die "no schemaVersion in $yml";
+    open my $out, '>', $yml or die "open $yml: $!";
+    print {$out} $text;
+    close $out;
+
+    my ($msg, $status) = cli('database', 'analyze', $old);
+    is($status, 1, 'an older schema version is rejected');
+    like($msg, qr/schema is out of date/, 'the error explains the schema is old');
+    like($msg, qr/recreate the database/, 'the error says how to recreate it');
+}
+
+# --- current version, missing column ---------------------------------
+# A database can claim the current schema version and still lack a column
+# (copied from a build that predates it, or edited).  open() compares the real
+# columns with the DDL, so that database is refused with the fix too.
+{
+    my $db = "$tmp/missing-column-db";
+    cli('database', 'create', $db, '--source-root', 't/fixtures/clean', '--quiet');
+
+    my $file = "$db/db-perl/perl.db";
+    my $dbh = DBI->connect("dbi:SQLite:dbname=$file", '', '',
+        { RaiseError => 1, PrintError => 0 });
+    my ($ddl) = $dbh->selectrow_array(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'call_args'");
+    $ddl =~ s/^\s*sanitizes\s+TEXT,?\s*$//m
+        or die "no sanitizes column in call_args DDL";
+    $dbh->do('DROP TABLE call_args');
+    $dbh->do($ddl);
+    $dbh->disconnect;
+
+    my ($msg, $status) = cli('database', 'analyze', $db);
+    is($status, 1, 'a database missing a column is rejected');
+    like($msg, qr/schema is out of date/, 'the error explains the schema is wrong');
+    like($msg, qr/missing column.*sanitizes/,
+        'the error names the missing column');
+    like($msg, qr/recreate the database/, 'the error says how to recreate it');
 }
 
 # --- clean tree -------------------------------------------------------

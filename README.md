@@ -232,6 +232,14 @@ codeql4perl version
 Exit codes: `0` success, `1` error (or findings with `--fail-on-findings`),
 `2` unknown command.
 
+A database records the schema version it was built with in
+`codeql-database.yml`. After upgrading CodeQL4Perl, recreate it with
+`database create ... --overwrite`: `database analyze` refuses a database built
+by an older schema, rather than failing later with a missing-column SQL error.
+It also compares the columns SQLite actually has with the current schema, so a
+database that claims the current version but has lost a column is refused the
+same way.
+
 `--baseline previous.sarif` reports only findings whose fingerprint is absent
 from that earlier SARIF log, so a pull request job can show just the new
 results. A fingerprint is derived from the query id, file, message and the
@@ -508,7 +516,7 @@ query that does not select a location, a source and a sink.
 | `CallArgument` | `node`, `call`, `position`, `text`, `value`, `call_name`, `sub`, `file`, `line` |
 | `Variable` | `name`, `sigil`, `base`, `scope`, `scope_kind`, `kind`, `package`, `entity`, `file`, `line`, `accesses` |
 | `VarAccess` | `var`, `name`, `mode`, `handle`, `sub`, `file`, `line`, `col`, `node` |
-| `Assignment` | `var`, `name`, `op`, `lhs_node`, `lhs_handle`, `rhs_node`, `value`, `sanitized`, `sub`, `file`, `line`, `statement` |
+| `Assignment` | `var`, `name`, `op`, `lhs_node`, `lhs_handle`, `rhs_node`, `value`, `sanitized`, `sanitizes`, `sub`, `file`, `line`, `statement` |
 | `StringLiteral` | `node`, `quote`, `value`, `interpolates`, `file`, `line` |
 | `Interpolation` | `string`, `var`, `name`, `handle`, `offset`, `file`, `line`, `col`, `node` |
 | `Sub` | `node`, `name`, `package`, `prototype`, `anonymous`, `is_method`, `nparams`, `body`, `file`, `line`, `col` |
@@ -625,7 +633,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-377 assertions across twenty-nine files: the interpolation scanner, the extractor's
+394 assertions across twenty-nine files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input, multi-argument `system` and a value
@@ -651,8 +659,9 @@ when the call ids run the opposite way, a sink eight call hops from its source
 still being reached while a shallower depth limit loses it, a chain one hop
 past the limit staying unreported until the limit is raised, a method result
 not inheriting its receiver's taint and a method name not matching an unrelated
-same-named sub, each sanitiser clearing only its own sink kinds, `chmod`,
-`utime` and `printf` reporting only their dangerous arguments, SARIF
+same-named sub, each sanitiser clearing only its own sink kinds as the
+`Assignment` view reports them, `chmod`, `utime` and `printf` reporting only
+their dangerous arguments, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 

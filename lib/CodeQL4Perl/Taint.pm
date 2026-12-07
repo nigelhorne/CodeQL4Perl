@@ -852,11 +852,11 @@ sub _call_tainted {
         return @{ $self->{memo}{$key} };
     }
 
-    if (defined $call->{name}
-        && CodeQL4Perl::Extractor::sanitizer_kinds($call->{name})) {
+    if (defined $call->{name}) {
         my $kinds = CodeQL4Perl::Extractor::sanitizer_kinds($call->{name});
-        return (0) if CodeQL4Perl::Extractor::sanitizes_kind(
-            1, $kinds, $self->{sink_kind});
+        return (0) if defined $kinds
+            && CodeQL4Perl::Extractor::sanitizes_kind(
+                1, $kinds, $self->{sink_kind});
     }
 
     # A user subroutine: taint comes back through its return statements.

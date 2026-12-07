@@ -361,7 +361,8 @@ our @VIEWS = (
 
     q{CREATE VIEW Assignment AS
       SELECT s.id, s.statement AS entity, s.var, v.name AS name, s.op,
-             s.lhs_node, s.lhs_handle, s.rhs_node, s.value, s.sanitized, s.sub,
+             s.lhs_node, s.lhs_handle, s.rhs_node, s.value, s.sanitized,
+             s.sanitizes, s.sub,
              f.path AS file, s.line, s.statement
       FROM assignments s
       JOIN variables v ON v.id = s.var
@@ -533,6 +534,26 @@ sub is_node_column {
     my ($relation, $column) = @_;
     return 0 unless exists $NODE_COLUMNS{$relation};
     return $NODE_COLUMNS{$relation}{$column} ? 1 : 0;
+}
+
+# The columns each CREATE TABLE above declares, as [table, [columns...]]
+# pairs.  Database::open compares these with the columns SQLite actually has,
+# so a database that lost a column is refused with the recreate message
+# instead of failing later with a raw "no such column".  Parsing this module's
+# own DDL keeps the list in step with the schema.
+sub expected_columns {
+    my @tables;
+    for my $ddl (@TABLES) {
+        my ($name, $body) = $ddl =~ /^CREATE TABLE\s+(\w+)\s*\((.*)\)\s*$/s
+            or next;
+        my @columns;
+        for my $line (split /\n/, $body) {
+            next if $line =~ /^\s*(?:PRIMARY|UNIQUE|CHECK|CONSTRAINT|FOREIGN)\b/;
+            push @columns, $1 if $line =~ /^\s*(\w+)\s+\w/;
+        }
+        push @tables, [$name, \@columns];
+    }
+    return @tables;
 }
 
 1;

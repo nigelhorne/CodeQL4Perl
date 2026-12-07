@@ -81,8 +81,7 @@ our %SANITIZER = (
 # The kinds a sanitising function protects, as a comma-separated string
 # ('*' for all), or undef when the name is not a sanitiser.
 sub sanitizer_kinds {
-    my ($class_or_name, $name) = @_;
-    $name = $class_or_name if @_ == 1;
+    my ($name) = @_;
     my $kinds = defined $name ? $SANITIZER{$name} : undef;
     return undef unless $kinds && @$kinds;
     return join ',', @$kinds;
@@ -95,6 +94,30 @@ sub _kinds_union {
     return '*' if grep { $_ eq '*' } @kinds;
     my %seen;
     return join ',', sort grep { !$seen{$_}++ } @kinds;
+}
+
+# A sanitising call that wraps the whole region cleans it; one that is only
+# part of the expression does not.  Both the function form and the method form
+# (`quote($x)` and `$dbh->quote($x)`) are recorded, so the extracted facts
+# agree with what the taint analysis reports.
+sub _mark_sanitised_region {
+    my ($self, $info, $name, $args, $next_i, $els, $invocant) = @_;
+    my $kinds = sanitizer_kinds($name);
+    return 0 unless defined $kinds && @$args == 1 && $next_i >= @$els;
+
+    # A method call's receiver is part of the value, but any other variable
+    # read before it means the region is an expression around the call, not
+    # the call's value: `$prefix . $dbh->quote($x)` is not clean.
+    if (defined $invocant) {
+        for my $ref (@{ $info->{refs} || [] }) {
+            next if defined $ref->{node} && $ref->{node} == $invocant;
+            return 0;
+        }
+    }
+
+    $info->{sanitized} = 1;
+    $info->{sanitizes} = _kinds_union($info->{sanitizes}, $kinds);
+    return 1;
 }
 
 # Whether a stored `sanitizes` value protects a sink of the given kind.  A
@@ -1025,6 +1048,8 @@ sub _region {
                 $info->{value} //= $cnode;
                 $self->_source_for_call($cid, $cnode, $name, $prev, $ctx);
                 $self->_sinks_for_call($cid, $cnode, $name, 1, $args, $ctx);
+                $self->_mark_sanitised_region($info, $name, $args, $next_i, \@els,
+                    $invocant_node);
                 $invocant_node = undef;
                 $i = $next_i;
                 ($prev, $prev_node) = ($el, $cnode);
@@ -1049,11 +1074,7 @@ sub _region {
                 $self->_sinks_for_call($cid, $cnode, $name, 0, $args, $ctx);
 
                 # A sanitising call that wraps the whole region cleans it.
-                my $kinds = sanitizer_kinds($name);
-                if (defined $kinds && @$args == 1 && $next_i >= @els) {
-                    $info->{sanitized} = 1;
-                    $info->{sanitizes} = _kinds_union($info->{sanitizes}, $kinds);
-                }
+                $self->_mark_sanitised_region($info, $name, $args, $next_i, \@els);
                 $i = $next_i;
                 ($prev, $prev_node) = ($el, $cnode);
                 next;

@@ -25,6 +25,11 @@ use CodeQL4Perl::Schema;
 
 our $VERSION = '1.0.0';
 
+# Bump when the DDL in CodeQL4Perl::Schema changes.  open() refuses a database
+# built by an older schema, so a missing column is reported here with the fix
+# instead of surfacing later as a raw SQL error.
+our $SCHEMA_VERSION = '1.1';
+
 our $DB_SUBDIR   = 'db-perl';
 our $DB_FILENAME = 'perl.db';
 
@@ -107,7 +112,7 @@ sub _write_metadata {
     push @lines, '---';
     push @lines, 'primaryLanguage: perl';
     push @lines, 'language: perl';
-    push @lines, "schemaVersion: 1.0";
+    push @lines, "schemaVersion: $SCHEMA_VERSION";
     push @lines, "creationMetadata:";
     push @lines, "  extractor: codeql4perl/$version";
     push @lines, "  extractorVersion: $version";
@@ -164,11 +169,57 @@ sub open {
     }, $class;
 
     $self->_register_functions;
+    $self->_check_schema_version;
+    $self->_check_schema_columns;
     return $self;
 }
 
 sub dbh { $_[0]->{dbh} }
 sub dir { $_[0]->{dir} }
+
+# A database records the schema it was built with.  Reading an older one would
+# fail later with a raw "no such column" from whichever SELECT missed a new
+# column, so refuse it here and say how to fix it.
+sub _check_schema_version {
+    my ($self) = @_;
+
+    my $file = $self->metadata_file($self->{dir});
+    my $text = -e $file ? eval { _slurp($file) } : undef;
+    my ($stored) = defined $text ? $text =~ /^schemaVersion:\s*(\S+)/m : ();
+
+    return 1 if defined $stored && $stored eq $SCHEMA_VERSION;
+
+    my $found = defined $stored ? "schemaVersion $stored" : 'no schemaVersion';
+    $self->_die_out_of_date($found);
+}
+
+# The recorded version catches a database built by an older extractor.  A
+# database can also be copied or edited while still claiming that version, so
+# check the columns themselves against the DDL this build creates.
+sub _check_schema_columns {
+    my ($self) = @_;
+    my $dbh = $self->{dbh};
+
+    for my $table (CodeQL4Perl::Schema->expected_columns) {
+        my ($name, $columns) = @$table;
+        my $rows = $dbh->selectall_arrayref("PRAGMA table_info($name)");
+        $self->_die_out_of_date("table $name is missing") unless @$rows;
+
+        my %present = map { $_->[1] => 1 } @$rows;
+        my @missing = grep { !$present{$_} } @$columns;
+        next unless @missing;
+        $self->_die_out_of_date(
+            "table $name is missing column " . join(', ', @missing));
+    }
+    return 1;
+}
+
+sub _die_out_of_date {
+    my ($self, $reason) = @_;
+    die "database schema is out of date ($reason, this build needs "
+      . "$SCHEMA_VERSION); recreate the database with: "
+      . "codeql4perl database create $self->{dir} --overwrite\n";
+}
 
 # SQL helpers used by the query language: regular expression matching and
 # string predicates.  Registered per connection.

@@ -360,9 +360,24 @@ A work-list dataflow over the extracted facts:
 * **Sinks**: each sink kind in the table above, at the specific argument that
   is dangerous (three-argument `open` is only a path sink; two-argument `open`
   is also a shell sink; `system` takes a shell only with one argument).
-* **Sanitisers**: `quotemeta`, `int`, `abs`, `basename`, `uri_escape`,
-  `looks_like_number`, `$dbh->quote`, and anchored validation guards such as
-  `if ($name =~ /^\d+$/)` (which clear the variable from the guard onwards).
+  `chmod` and `utime` report their file list, not the mode or the times, and
+  `printf` reports its format, not a leading filehandle (`printf STDERR $fmt`,
+  `printf {$fh} $fmt`).
+* **Sanitisers**: each protects only the sink kinds it is meant for, so a value
+  can be clean for one sink and still tainted for another:
+
+  | Sanitiser | Clears |
+  |---|---|
+  | `int`, `abs`, `looks_like_number` | every kind |
+  | `quotemeta` | command, path and regex |
+  | `basename` | path |
+  | `uri_escape`, `uri_escape_utf8` | command and SQL |
+  | `quote` (`$dbh->quote`) | SQL |
+
+  HTML escapers (`encode_entities`, `escapeHTML`, ...) protect none of these
+  sinks and are not sanitisers. Anchored validation guards such as
+  `if ($name =~ /^\d+$/)` clear the variable from the guard onwards, for every
+  kind.
 * **Propagation**: through assignments, string interpolation, list
   construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
@@ -598,8 +613,9 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   not a source, so data deserialised from disk is not tracked, and a postfix
   loop (`system($_) for @ARGV`) does not taint `$_`.
 * **A curated sanitiser and source list** (see above) rather than an open
-  model: extend `%SANITIZER` in `lib/CodeQL4Perl/Taint.pm` and
-  `%SOURCE_CALL`/`@SINKS` in `lib/CodeQL4Perl/Extractor.pm` to teach it more.
+  model: extend `%SANITIZER` (name to the sink kinds it clears, `'*'` for all),
+  `%SOURCE_CALL` and `@SINKS` in `lib/CodeQL4Perl/Extractor.pm` to teach it
+  more. `Taint.pm` shares the extractor's sanitiser table.
 * **No compiled query packs or library modules.** Relations are always
   available; `import` lines are documentation.
 
@@ -609,7 +625,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-349 assertions across twenty-seven files: the interpolation scanner, the extractor's
+377 assertions across twenty-nine files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input, multi-argument `system` and a value
@@ -635,7 +651,8 @@ when the call ids run the opposite way, a sink eight call hops from its source
 still being reached while a shallower depth limit loses it, a chain one hop
 past the limit staying unreported until the limit is raised, a method result
 not inheriting its receiver's taint and a method name not matching an unrelated
-same-named sub, SARIF
+same-named sub, each sanitiser clearing only its own sink kinds, `chmod`,
+`utime` and `printf` reporting only their dangerous arguments, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned), and the CLI end to end.
 

@@ -139,7 +139,8 @@ our @SINKS = (
     [ qr      => { args => [0], kind => 'RegexInjection' } ],
 
     [ unlink  => { args => 'all', kind => 'PathTraversal' } ],
-    [ chmod   => { args => [1], kind => 'PathTraversal' } ],
+    # chmod MODE, LIST: the files are everything after the mode.
+    [ chmod   => { args => 'rest', from => 1, kind => 'PathTraversal' } ],
     [ rename  => { args => 'all', kind => 'PathTraversal' } ],
     [ mkdir   => { args => [0], kind => 'PathTraversal' } ],
     [ rmdir   => { args => [0], kind => 'PathTraversal' } ],
@@ -1378,6 +1379,37 @@ sub _split_args {
     return \@args;
 }
 
+# A leading filehandle in the first region of a print-family call: a bareword
+# such as STDERR, a scalar such as $fh, or a block such as {$fh}, followed by
+# the start of another term.  Returns (\@handle, \@rest), or an empty list when
+# the region has no handle.
+sub _split_handle {
+    my ($els) = @_;
+    return () unless @$els >= 2;
+    my ($first, $next) = @$els;
+
+    my $is_handle =
+          $first->isa('PPI::Structure::Block')
+        || $first->isa('PPI::Structure::Constructor')
+        || ($first->isa('PPI::Token::Symbol') && $first->content =~ /^\$\w+$/)
+        || ($first->isa('PPI::Token::Word') && $first->content =~ /^[A-Z][A-Z0-9_]*$/);
+    return () unless $is_handle;
+
+    # What follows must start a term; an operator or subscript means the first
+    # element is part of the format expression instead.
+    my $term =
+          $next->isa('PPI::Token::Quote')
+        || $next->isa('PPI::Token::HereDoc')
+        || $next->isa('PPI::Token::Number')
+        || $next->isa('PPI::Token::Symbol')
+        || $next->isa('PPI::Token::Cast')
+        || $next->isa('PPI::Token::Word')
+        || ($next->isa('PPI::Structure::List') && $first->isa('PPI::Token::Word'));
+    return () unless $term;
+
+    return ([ $first ], [ @{$els}[1 .. $#$els] ]);
+}
+
 sub _split_name {
     my ($self, $word) = @_;
     if ($word =~ /^(.*)::([^:]+)$/) {
@@ -1417,6 +1449,17 @@ sub _record_call {
         is_builtin => $BUILTIN{$name} ? 1 : 0,
     });
     $self->{counts}{calls}++;
+
+    # printf FH $format, LIST: the handle is not part of the format, so it must
+    # not be read as the first argument.  It is still walked, so reads of a
+    # handle variable are recorded.
+    if (!$is_method && $name eq 'printf' && @$args) {
+        my ($handle, $rest) = _split_handle($args->[0]);
+        if ($handle) {
+            $self->_region($handle, $node, $a{ctx});
+            $args = [ $rest, @{$args}[1 .. $#$args] ];
+        }
+    }
 
     my @arg_infos;
     my $pos = 0;

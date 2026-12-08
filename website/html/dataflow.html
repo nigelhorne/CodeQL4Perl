@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dataflow &mdash; CodeQL4Perl</title>
+<meta name="description" content="Sources, sinks, sanitisers, propagation, interprocedural flow and recorded dataflow paths in CodeQL4Perl, and the limits of the analysis.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="dataflow.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="Dataflow &mdash; CodeQL4Perl">
+<meta property="og:description" content="Sources, sinks, sanitisers, propagation, interprocedural flow and recorded dataflow paths in CodeQL4Perl, and the limits of the analysis.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html">Overview</a>
+			<a href="queries.html">Queries</a>
+			<a href="dataflow.html" aria-current="page">Dataflow</a>
+			<a href="ql.html">Query language</a>
+			<a href="ci.html">CI</a>
+			<a href="install.html">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">Sources, sinks, sanitisers and the route between them</p>
+	<h1>Dataflow</h1>
+	<p class="lead">
+		The taint pass is a work-list dataflow over the extracted facts. It knows
+		where user input enters, which argument of each dangerous operation
+		matters, which sanitisers protect which kinds, and how a value travels
+		through assignments, strings, lists, hash slots and calls.
+	</p>
+</div>
+
+<h2>Sources</h2>
+<p>Untrusted input enters from:</p>
+<ul>
+	<li><code>param()</code> and <code>getParam()</code> calls &mdash; CGI and similar form parameters;</li>
+	<li><code>$ENV{...}</code> &mdash; environment variables;</li>
+	<li><code>@ARGV</code> &mdash; command-line arguments;</li>
+	<li><code>&lt;STDIN&gt;</code> and <code>&lt;&gt;</code> &mdash; standard input and the files named on the command line.</li>
+</ul>
+<p>
+	Option-parser fills are sources too: <code>GetOptions('file=s' =&gt;
+	\$file)</code> taints <code>$file</code>, so <code>open($file)</code> after
+	<code>--file</code> is reported. A loop variable over a tainted list carries
+	the taint as well, so <code>for my $name (@ARGV) { system($name) }</code> is
+	reported.
+</p>
+
+<h2>Sinks</h2>
+<p>
+	A sink is registered at the specific argument that is dangerous, not at the
+	whole call. The argument positions live in the extractor's
+	<code>@SINKS</code> table, so a query and the taint pass agree on what is
+	being judged.
+</p>
+<div class="table-wrap">
+<table>
+	<caption>Sink kinds, the query that reports them, and the dangerous argument.</caption>
+	<thead>
+		<tr><th>Kind</th><th>Operations</th><th>The dangerous argument</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td>Command injection</td>
+			<td><code>system</code>, <code>exec</code>, <code>qx</code>/backticks, <code>readpipe</code>, two-argument <code>open</code></td>
+			<td>Every argument for <code>qx</code>; the single command argument for <code>system</code> and <code>exec</code>.</td>
+		</tr>
+		<tr>
+			<td>Code injection</td>
+			<td>String <code>eval</code>, <code>do</code>, <code>require</code></td>
+			<td>The code to evaluate or load.</td>
+		</tr>
+		<tr>
+			<td>SQL injection</td>
+			<td>A DBI statement</td>
+			<td>The interpolated statement text.</td>
+		</tr>
+		<tr>
+			<td>Path traversal</td>
+			<td><code>open</code>, <code>unlink</code>, <code>rename</code>, <code>chmod</code>, <code>utime</code> and the other file operations</td>
+			<td>The path; <code>chmod</code> and <code>utime</code> report their file list, never the mode or the times.</td>
+		</tr>
+		<tr>
+			<td>Format string</td>
+			<td><code>printf</code>, <code>sprintf</code></td>
+			<td>The format, after a leading filehandle is split off.</td>
+		</tr>
+		<tr>
+			<td>Regex injection</td>
+			<td><code>qr//</code></td>
+			<td>The compiled pattern.</td>
+		</tr>
+		<tr>
+			<td>Unsafe deserialization</td>
+			<td><code>Storable::thaw</code>, <code>YAML::Load</code> and the other deserialisers</td>
+			<td>The serialised data.</td>
+		</tr>
+		<tr>
+			<td>Insecure randomness</td>
+			<td><code>rand</code>, <code>srand</code></td>
+			<td>A value whose name says token, password, salt or key.</td>
+		</tr>
+		<tr>
+			<td>Hard-coded credentials</td>
+			<td>An assignment</td>
+			<td>The literal assigned to a credential-named variable.</td>
+		</tr>
+		<tr>
+			<td>World-writable file</td>
+			<td><code>chmod</code></td>
+			<td>A mode such as <code>0777</code> or <code>0666</code>.</td>
+		</tr>
+	</tbody>
+</table>
+</div>
+
+<h2>Sanitisers</h2>
+<p>
+	Each sanitiser protects only the sink kinds it is meant for, so a value can
+	be clean for one sink and still tainted for another. HTML escapers
+	(<code>encode_entities</code>, <code>escapeHTML</code>, &hellip;) protect
+	none of these sinks and are not sanitisers.
+</p>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Sanitiser</th><th>Clears</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td><code>int</code>, <code>abs</code>, <code>looks_like_number</code></td>
+			<td>every kind</td>
+		</tr>
+		<tr>
+			<td><code>quotemeta</code></td>
+			<td>command, path and regex</td>
+		</tr>
+		<tr>
+			<td><code>basename</code></td>
+			<td>path</td>
+		</tr>
+		<tr>
+			<td><code>uri_escape</code>, <code>uri_escape_utf8</code></td>
+			<td>command and SQL</td>
+		</tr>
+		<tr>
+			<td><code>quote</code> (<code>$dbh-&gt;quote</code>)</td>
+			<td>SQL</td>
+		</tr>
+	</tbody>
+</table>
+</div>
+<p>
+	Anchored validation guards also clear a variable from the guard onwards, for
+	every kind: after <code>if ($name =~ /^\d+$/)</code>, <code>$name</code> is
+	clean. The table lives in <code>%SANITIZER</code> in
+	<code>lib/CodeQL4Perl/Extractor.pm</code>; <code>Taint.pm</code> shares it,
+	and the kinds are stored in the <code>sanitizes</code> column beside the
+	boolean <code>sanitized</code>.
+</p>
+
+<h2>Propagation</h2>
+<ul>
+	<li><strong>Assignments</strong> carry taint from the expression to the variable, including through string interpolation and list construction (<code>push</code>).</li>
+	<li><strong>Scalar dereferences</strong> are followed: <code>$$ref</code> carries the taint of <code>$ref</code>.</li>
+	<li><strong>Calls</strong> either return taint through a user subroutine's <code>return</code> statements, or, for a call whose body is unknown, pass their arguments through.</li>
+	<li>
+		<strong>Hash and array slots are tracked separately.</strong> Taint stored
+		in <code>$h{path}</code> reaches a read of <code>$h{path}</code> but not
+		<code>$h{sql}</code>. Reading the container as a whole (passing
+		<code>%h</code> to a sink) still sees the taint inside it. This is why
+		SQL assembled from schema-checked identifiers and bound values is not
+		reported just because the query object also holds the path of the file it
+		was read from.
+	</li>
+</ul>
+
+<h2>Interprocedural flow</h2>
+<p>
+	Call-site arguments are bound to callee parameters, and callee
+	<code>return</code> statements back to callers, iterated to a fixed point
+	(six sweeps) with memoisation, so recursive and mutually recursive code
+	settles. Each flow records a <strong>witness source node</strong> and the
+	variable that carried the taint, which is why results read
+	<code>'CGI/form parameter' comes from user input</code>.
+</p>
+<p>
+	A call to a name imported with <code>use Module qw(name)</code> resolves to
+	that module's subroutine, even when another module in the tree defines the
+	same name, and <code>Module::sub(...)</code> resolves to the
+	package-qualified subroutine. An object built as <code>Class-&gt;new(...)</code>
+	or <code>bless {...}, 'Class'</code> remembers its class, so
+	<code>$obj-&gt;method(...)</code> resolves to <code>Class::method</code>. The
+	class also follows the object when it is passed to another file: a helper's
+	parameter takes the class of the argument at its call site, so
+	<code>$obj-&gt;method(...)</code> inside that helper dispatches to the class
+	the caller built.
+</p>
+<p>
+	Targets are re-evaluated as class information arrives: a method call first
+	matched by a same-named sub in the caller's package moves to the class's own
+	method once the object's class is known, and a parameter that receives
+	several classes tries them in call-site source order. Taint therefore flows
+	through helpers and methods in other files of the same database, and a
+	finding is reported at the sink inside the helper.
+</p>
+
+<h2>Dataflow paths</h2>
+<p>
+	Every flow records the steps it took, not just its endpoints. Each step is
+	an AST node plus a kind and a description; a path always starts at the
+	flow's source node and ends at its sink node.
+</p>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Step kind</th><th>Meaning</th></tr>
+	</thead>
+	<tbody>
+		<tr><td><code>source</code></td><td>Where the untrusted value enters (<code>param()</code>, <code>%ENV</code>, <code>@ARGV</code>, stdin).</td></tr>
+		<tr><td><code>assignment</code></td><td>The variable that carries the value (<code>assigned to $dir</code>).</td></tr>
+		<tr><td><code>interpolation</code></td><td>The value is interpolated into a string (<code>$dir is interpolated into a string</code>).</td></tr>
+		<tr><td><code>argument</code></td><td>The value is passed to a call (<code>passed as argument 1 to run_command()</code>).</td></tr>
+		<tr><td><code>parameter</code></td><td>It binds to a parameter of the callee (<code>bound to parameter $arg of run_command()</code>).</td></tr>
+		<tr><td><code>return</code></td><td>It is returned from a subroutine.</td></tr>
+		<tr><td><code>call</code></td><td>It comes back out of a call (<code>run_command() returns the tainted value</code>).</td></tr>
+		<tr><td><code>sink</code></td><td>The dangerous operation it reaches (<code>system() is a CommandInjection sink</code>).</td></tr>
+	</tbody>
+</table>
+</div>
+<p>
+	For <code>vulnerable/pipeline.pl:20</code> the recorded path is:
+</p>
+<pre><code>vulnerable/app.pl:39       CGI/form parameter                      (source)
+vulnerable/app.pl:39       passed as argument 1 to run_command()   (argument)
+vulnerable/pipeline.pl:19  bound to parameter $arg of run_command() (parameter)
+vulnerable/pipeline.pl:20  $arg is interpolated into a string       (interpolation)
+vulnerable/pipeline.pl:20  qx() is a CommandInjection sink          (sink)</code></pre>
+<p>
+	Text output names the source and sink; a <code>path-problem</code> query
+	selects the location, source and sink, and the engine attaches the recorded
+	steps, which <code>Output</code> renders as SARIF
+	<code>codeFlows</code>/<code>threadFlows</code>.
+</p>
+
+<h2 id="limits">Where the analysis stops</h2>
+<p>
+	These are deliberate limits, not bugs to be discovered one finding at a
+	time. A flow that needs more than the hard limits is reported as no flow
+	rather than as a path cut short.
+</p>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Area</th><th>What is modelled</th><th>What is not</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td>Flow sensitivity</td>
+			<td>Source order within a subroutine: a use is tainted if the most recent preceding assignment in the same sub, a parameter, or a package-level assignment is tainted.</td>
+			<td>No control-flow graph, so branches and loops are approximated.</td>
+		</tr>
+		<tr>
+			<td>Interprocedural depth</td>
+			<td>Ten call hops from source to sink. Reading a variable's own assignment or a call's own argument expression is free, so a straight chain of calls is followed for ten hand-offs.</td>
+			<td>An eleventh hand-off loses the flow.</td>
+		</tr>
+		<tr>
+			<td>Container slots</td>
+			<td>The subscript chain as written; a read of the whole container sees every slot.</td>
+			<td>
+				<code>$h{'file'}</code>, <code>$h{ file }</code> and
+				<code>$h-&gt;{file}</code> are different slots from
+				<code>$h{file}</code>. Keys are not evaluated: <code>$h{$k}</code>
+				and <code>$h{file}</code> do not line up.
+			</td>
+		</tr>
+		<tr>
+			<td>Lexical scoping</td>
+			<td>A declaration is visible from its line to the end of its block, and to subroutines defined later in the same file. <code>for my $x (...)</code> declares a loop-scoped variable.</td>
+			<td>No closure analysis. Package variables are separated by file and package, not by the full symbol table.</td>
+		</tr>
+		<tr>
+			<td>Context sensitivity</td>
+			<td>None.</td>
+			<td>A subroutine called once with tainted data is treated as tainted everywhere.</td>
+		</tr>
+		<tr>
+			<td>Cross-file calls</td>
+			<td><code>use Module qw(name)</code> imports, package-qualified calls, and method dispatch on objects from <code>new</code>/<code>bless</code>, including an object handed to a helper in another file.</td>
+			<td>
+				A module's default <code>@EXPORT</code> is not consulted;
+				inheritance, <code>$class-&gt;new</code>, and objects passed inside
+				a data structure or stored for a later call are not followed; one
+				target is followed per parameter.
+			</td>
+		</tr>
+		<tr>
+			<td>Method results</td>
+			<td>A resolved method's <code>return</code> statements.</td>
+			<td>
+				A method's result does not inherit its receiver's taint. An accessor
+				returning user input stored in the object is not followed.
+			</td>
+		</tr>
+		<tr>
+			<td>Dynamic Perl</td>
+			<td>Ordinary lexical code and explicit cross-file names.</td>
+			<td>
+				Symbolic references, <code>eval</code> of computed code, tied
+				variables, <code>AUTOLOAD</code>, and values passing through a
+				database or a serialised file. Reading a file
+				(<code>&lt;$fh&gt;</code>, <code>read_file</code>) is not a
+				source, and a postfix loop such as <code>system($_) for @ARGV</code>
+				does not taint <code>$_</code>.
+			</td>
+		</tr>
+		<tr>
+			<td>Parsing</td>
+			<td>PPI's token-level tree, with the expression model built by the extractor.</td>
+			<td>
+				No full Perl parser. Constructs PPI cannot parse are reported, not
+				silently dropped.
+			</td>
+		</tr>
+	</tbody>
+</table>
+</div>
+
+<div class="note">
+	<p>
+		<strong>Extending the model.</strong> The knowledge tables live in
+		<code>lib/CodeQL4Perl/Extractor.pm</code>: <code>%SANITIZER</code>
+		(name to the sink kinds it clears, <code>'*'</code> for all),
+		<code>%SOURCE_CALL</code> and <code>@SINKS</code>. Adding a fact means
+		extracting it first; taint never looks at source text. Schema changes
+		need the DDL in <code>Schema.pm</code> and the <code>SELECT</code> lists
+		in <code>Taint.pm</code>.
+	</p>
+</div>
+
+<p class="pager">
+	<a href="queries.html">&larr; Queries</a>
+	<a href="ql.html">Query language &rarr;</a>
+</p>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeQL4Perl &mdash; CodeQL-style static analysis for Perl</title>
+<meta name="description" content="CodeQL4Perl is a self-contained static analyser for Perl: PPI extracts a relational fact database, a taint pass finds flows from untrusted input to dangerous sinks, and QL-style queries report findings as text, CSV, JSON or SARIF.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="index.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="CodeQL4Perl &mdash; CodeQL-style static analysis for Perl">
+<meta property="og:description" content="CodeQL4Perl is a self-contained static analyser for Perl: PPI extracts a relational fact database, a taint pass finds flows from untrusted input to dangerous sinks, and QL-style queries report findings as text, CSV, JSON or SARIF.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+<script type="application/ld+json">
+{
+	"@context": "https://schema.org",
+	"@type": "SoftwareApplication",
+	"name": "CodeQL4Perl",
+	"description": "CodeQL4Perl is a self-contained static analyser for Perl: PPI extracts a relational fact database, a taint pass finds flows from untrusted input to dangerous sinks, and QL-style queries report findings as text, CSV, JSON or SARIF.",
+	"applicationCategory": "DeveloperApplication",
+	"operatingSystem": "Linux, macOS, Windows",
+	"programmingLanguage": "Perl",
+	"softwareVersion": "1.0.0",
+	"license": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+	"url": "https://github.com/nigelhorne/CodeQL4Perl",
+	"sameAs": [
+		"https://github.com/nigelhorne/CodeQL4Perl"
+	],
+	"author": { "@type": "Person", "name": "Nigel Horne" },
+	"offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html" aria-current="page">Overview</a>
+			<a href="queries.html">Queries</a>
+			<a href="dataflow.html">Dataflow</a>
+			<a href="ql.html">Query language</a>
+			<a href="ci.html">CI</a>
+			<a href="install.html">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">Perl &middot; PPI &middot; SQLite &middot; SARIF</p>
+	<h1>CodeQL-style static analysis for Perl</h1>
+	<p class="lead">
+		GitHub's CodeQL has no Perl support. CodeQL4Perl implements the same
+		pipeline for Perl: PPI extracts a relational database of syntax, scopes,
+		variables, assignments and calls; a taint pass follows untrusted input to
+		dangerous operations; QL-style queries run against the facts; and the
+		results come out as text, CSV, JSON or SARIF 2.1.0.
+	</p>
+	<ul class="facts">
+		<li>Perl 5.16+</li>
+		<li>No CodeQL install</li>
+		<li>Ten security queries</li>
+		<li>Recorded dataflow paths</li>
+		<li>SARIF for code scanning</li>
+		<li>GPL2</li>
+	</ul>
+</div>
+
+<h2>What you get</h2>
+<p class="section-intro">
+	One program, run from a checkout, that turns a Perl tree into facts you can
+	query and findings your CI can act on.
+</p>
+
+<div class="grid">
+	<article class="card">
+		<span class="tag">Extraction</span>
+		<h3>Perl as a relational database</h3>
+		<p>
+			The extractor walks the PPI parse tree and writes AST nodes, packages,
+			subroutines and parameters, lexically resolved variables, assignments,
+			calls with per-argument regions, string interpolations, and taint
+			sources and sinks into SQLite. Because it is an ordinary SQLite
+			database, you can open it with <code>sqlite3</code> and query it
+			yourself.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Analysis</span>
+		<h3>Interprocedural taint</h3>
+		<p>
+			A work-list dataflow tracks <code>param()</code>, <code>%ENV</code>,
+			<code>@ARGV</code> and standard input through assignments, strings,
+			lists, hash slots and calls &mdash; including calls into other files,
+			and methods dispatched on objects built with <code>new</code> or
+			<code>bless</code>. Sanitisers clear only the sink kinds they actually
+			protect.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Queries</span>
+		<h3>A small QL you can read</h3>
+		<p>
+			Queries use <code>from</code>, <code>where</code> and
+			<code>select</code> over typed relations, with QLDoc metadata, CWE tags
+			and a <code>path-problem</code> kind whose selected source and sink
+			become SARIF <code>codeFlows</code>. The ten security queries are
+			just files in the tree.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Reports</span>
+		<h3>SARIF, not a screenshot</h3>
+		<p>
+			Findings carry the query id, a fingerprint derived from content rather
+			than line numbers, a severity, and the full dataflow path. Upload the
+			SARIF to GitHub code scanning, or keep it as a build artifact. Text,
+			CSV and JSON come out of the same results.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">CI</span>
+		<h3>Fail only on what is new</h3>
+		<p>
+			<code>--baseline previous.sarif</code> hides the findings an earlier
+			run recorded, so a pull request job reports only what it introduced.
+			<code>--fail-on-findings</code> then fails the job for new results
+			alone, and stays quiet when a finding merely moved down the file.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Working with it</span>
+		<h3>Silence what you accept</h3>
+		<p>
+			An accepted finding is marked on the sink's line with a comment naming
+			the query, or with none to silence every sink-based query there. A
+			suppressed sink is removed during extraction, so it never reaches the
+			results at all.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Working with it</span>
+		<h3>Paths you can follow</h3>
+		<p>
+			Every flow records its steps: the source, each assignment and
+			interpolation, each argument and parameter hop, and the sink. Text
+			output names the witness; SARIF carries the same steps as a thread
+			flow, so a reviewer reads the route rather than trusting a line
+			number.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Working with it</span>
+		<h3>Nothing to deploy</h3>
+		<p>
+			It is a plain Perl program with no service, no daemon and no cloud
+			call. Clone it next to the project, install PPI, DBI and
+			DBD::SQLite, and point <code>--source-root</code> at the tree. The
+			fact database is a directory you can delete and rebuild.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">Scope</span>
+		<h3>Honest about limits</h3>
+		<p>
+			There is no control-flow graph, no context sensitivity, and symbolic
+			references and <code>eval</code> of computed code are out of reach.
+			The <a href="dataflow.html#limits">limits</a> page says exactly where
+			the analysis stops rather than implying it sees everything.
+		</p>
+	</article>
+</div>
+
+<h2>How it fits together</h2>
+<ol class="steps">
+	<li>
+		<strong>Perl source becomes facts.</strong> PPI parses each file; the
+		extractor resolves lexical scopes and writes nodes, variables, calls,
+		strings and taint facts into <code>db-perl/perl.db</code>. Nothing is
+		evaluated and nothing is written back to the source.
+	</li>
+	<li>
+		<strong>A taint pass finds flows.</strong> Sources are bound to
+		parameters and returns of callees, iterated to a fixed point, and every
+		route to a sink is recorded with its steps and its witness variable.
+	</li>
+	<li>
+		<strong>Queries run over views.</strong> The query compiler turns
+		<code>from</code>/<code>where</code>/<code>select</code> into SQL over
+		the schema's relations, and the engine maps node ids back to files, lines
+		and columns.
+	</li>
+	<li>
+		<strong>Results are reported.</strong> Each finding keeps the
+		<code>file:line:column: severity: message [query-id]</code> shape, which
+		compilers, editors and CI logs already understand, and exports to SARIF
+		with rules, regions, fingerprints and code flows.
+	</li>
+	<li>
+		<strong>CI compares against yesterday.</strong> A baseline hides the
+		results the project has already accepted, so the job answers one
+		question: did this change introduce a finding?
+	</li>
+</ol>
+
+<h2>Quick start</h2>
+<pre><code>git clone https://github.com/nigelhorne/CodeQL4Perl.git ~/CodeQL4Perl
+(cd ~/CodeQL4Perl &amp;&amp; cpanm --installdeps .)
+
+# Build a database from a source tree
+~/CodeQL4Perl/bin/codeql4perl database create perl-db --source-root /path/to/perl/code
+
+# Run the security query pack
+~/CodeQL4Perl/bin/codeql4perl database analyze perl-db
+
+# Produce SARIF for code scanning
+~/CodeQL4Perl/bin/codeql4perl database analyze perl-db --format sarif -o results.sarif
+
+# Fail a CI job when anything is new
+~/CodeQL4Perl/bin/codeql4perl database analyze perl-db \
+    --baseline previous.sarif --fail-on-findings</code></pre>
+
+<p>
+	<code>database create</code> says what it extracted, and
+	<code>database analyze</code> prints one block per query followed by its
+	findings:
+</p>
+<pre><code>codeql4perl: found 3 Perl file(s) in t/fixtures
+Created CodeQL4Perl database at /tmp/codeql4perl-demo
+  files              3
+  lines              142
+  nodes              420
+  subs               3
+  calls              54
+  taint_flows        14
+
+perl/command-injection (error) - Shell command injection (6 findings)
+  Untrusted input reaches a shell command, letting an attacker run arbitrary commands.
+vulnerable/app.pl:13:1: error: Shell command injection: 'CGI/form parameter' comes from user input and reaches system() [perl/command-injection]</code></pre>
+
+<div class="note">
+	<p>
+		<strong>Your code stays on your machine.</strong> The analyser reads the
+		files you name, writes a SQLite database and the report you ask for, and
+		does nothing else. There is no account, no upload and no service to
+		configure; the only network access is whatever your own CI does with the
+		SARIF afterwards.
+	</p>
+</div>
+
+<h2>Where to go next</h2>
+<ul class="plain">
+	<li><a href="queries.html">Queries</a> &mdash; the ten security queries, what each reports, and how to silence one.</li>
+	<li><a href="dataflow.html">Dataflow</a> &mdash; sources, sinks, sanitisers, paths and the limits.</li>
+	<li><a href="ql.html">Query language</a> &mdash; writing your own queries against the fact database.</li>
+	<li><a href="ci.html">CI</a> &mdash; GitHub Actions, baselines and fail-on-findings.</li>
+	<li><a href="install.html">Install</a> &mdash; requirements, commands, schema upgrades and tests.</li>
+</ul>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

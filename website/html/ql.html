@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Query language &mdash; CodeQL4Perl</title>
+<meta name="description" content="The CodeQL4Perl query language: from, where and select, QLDoc metadata, path-problem queries, the functions available, and every relation a query can read.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="ql.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="Query language &mdash; CodeQL4Perl">
+<meta property="og:description" content="The CodeQL4Perl query language: from, where and select, QLDoc metadata, path-problem queries, the functions available, and every relation a query can read.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html">Overview</a>
+			<a href="queries.html">Queries</a>
+			<a href="dataflow.html">Dataflow</a>
+			<a href="ql.html" aria-current="page">Query language</a>
+			<a href="ci.html">CI</a>
+			<a href="install.html">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">from &middot; where &middot; select</p>
+	<h1>Query language</h1>
+	<p class="lead">
+		Queries look like CodeQL queries and compile to SQL over the database's
+		views. There is no separate compiler to install and no query pack to
+		build: a <code>.ql</code> file is text, the schema is always available,
+		and a query you write runs with the same command as the shipped ones.
+	</p>
+</div>
+
+<h2>A query</h2>
+<pre><code>/**
+ * @name Shell invocations
+ * @description Lists every place a shell command can be started.
+ * @kind problem
+ * @id example/shell-calls
+ * @problem.severity note
+ */
+
+from Call c
+where c.name in ("system", "exec", "qx")
+select c, "shell invocation via " + c.name + "() in " + file(c) + " at line " + line(c)</code></pre>
+<pre><code>$ bin/codeql4perl query run t/queries/ShellCalls.ql -d perl-db
+example/shell-calls (note) - Shell invocations
+vulnerable/app.pl:13:1: note: shell invocation via system() in vulnerable/app.pl at line 13 [example/shell-calls]</code></pre>
+
+<h2>Syntax</h2>
+<pre><code>from   Type var [, Type var]...    bind variables to relations
+where  boolean expression          optional
+select expression [, ...]          the result columns</code></pre>
+<ul>
+	<li>
+		Operators: <code>and</code>, <code>or</code>, <code>not</code>,
+		<code>=</code>, <code>!=</code>, <code>&lt;</code>, <code>&gt;</code>,
+		<code>&lt;=</code>, <code>&gt;=</code>, <code>in</code>
+		(<code>c.name in ("system", "exec")</code>), and <code>+</code> for
+		string concatenation.
+	</li>
+	<li>
+		A bare variable (<code>select c</code>) selects the row's
+		<strong>location</strong>; <code>c.name</code> selects a column. Selecting
+		a node column prints its location; selecting a string produces a message.
+	</li>
+	<li>
+		Functions: <code>text(e)</code>, <code>file(e)</code>,
+		<code>line(e)</code>, <code>col(e)</code>, <code>matches(s, re)</code>,
+		<code>contains(s, sub)</code>, <code>startsWith</code>,
+		<code>endsWith</code>, <code>lower</code>, <code>upper</code>,
+		<code>length</code>, and <code>flowsTo(source, sink)</code>.
+	</li>
+	<li>
+		Metadata: <code>@name</code>, <code>@description</code>,
+		<code>@kind</code> (<code>problem</code>, <code>metric</code> or
+		<code>table</code>), <code>@id</code>, <code>@problem.severity</code> (or
+		<code>@severity</code>), <code>@precision</code>, <code>@tags</code>,
+		<code>@security-severity</code>. <code>import perl.security.taint</code>
+		is accepted for readability.
+	</li>
+	<li>
+		<code>@kind problem</code> queries must select at least a location and a
+		message.
+	</li>
+</ul>
+
+<h2>Path queries</h2>
+<p>
+	For a query that reports a dataflow path, use <code>@kind path-problem</code>
+	and select <code>(location, source, sink, message)</code> &mdash; the same
+	shape CodeQL's path queries use:
+</p>
+<pre><code>from Call c, TaintFlow f
+where f.kind = "CommandInjection" and c.id = f.call
+select c, f.source, f.sink, "Shell command injection: " + f.via + " reaches " + c.name + "()"</code></pre>
+<p>
+	The engine looks up the flow whose <code>source_node</code> and
+	<code>sink_node</code> are the two selected nodes and attaches its recorded
+	steps; <code>Output</code> renders them as SARIF
+	<code>codeFlows</code>/<code>threadFlows</code>. The query language rejects
+	a <code>path-problem</code> query that does not select a location, a source
+	and a sink.
+</p>
+
+<h2>Running your own queries</h2>
+<pre><code># one query against a database
+bin/codeql4perl query run my-query.ql --database perl-db
+
+# the same through database analyze, which can also use a pack directory
+bin/codeql4perl database analyze perl-db --query my-query.ql
+
+# list what a search path offers
+bin/codeql4perl query list --search-path ql</code></pre>
+<p>
+	<code>database analyze</code> runs the security pack by default; give it
+	<code>--query &lt;id|path&gt;</code> (repeatable) to run particular queries,
+	and <code>--list-queries</code> to show what is available. Both commands
+	accept every output format.
+</p>
+
+<h2>Relations</h2>
+<p>
+	These are the views a query can read. The columns below are in addition to
+	each row's <code>id</code>.
+</p>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Relation</th><th>Columns</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td><code>Node</code></td>
+			<td><code>kind</code>, <code>name</code>, <code>value</code>, <code>parent</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>end_line</code>, <code>end_col</code></td>
+		</tr>
+		<tr>
+			<td><code>Call</code></td>
+			<td><code>node</code>, <code>name</code>, <code>qualified</code>, <code>namespace</code>, <code>is_method</code>, <code>is_builtin</code>, <code>nargs</code>, <code>invocant</code>, <code>package</code>, <code>assignment</code>, <code>variable</code>, <code>sub</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>arg0</code>, <code>arg1</code>, <code>arg2</code></td>
+		</tr>
+		<tr>
+			<td><code>CallArgument</code></td>
+			<td><code>node</code>, <code>call</code>, <code>position</code>, <code>text</code>, <code>value</code>, <code>call_name</code>, <code>sub</code>, <code>file</code>, <code>line</code></td>
+		</tr>
+		<tr>
+			<td><code>Variable</code></td>
+			<td><code>name</code>, <code>sigil</code>, <code>base</code>, <code>scope</code>, <code>scope_kind</code>, <code>kind</code>, <code>package</code>, <code>entity</code>, <code>file</code>, <code>line</code>, <code>accesses</code></td>
+		</tr>
+		<tr>
+			<td><code>VarAccess</code></td>
+			<td><code>var</code>, <code>name</code>, <code>mode</code>, <code>handle</code>, <code>sub</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Assignment</code></td>
+			<td><code>var</code>, <code>name</code>, <code>op</code>, <code>lhs_node</code>, <code>lhs_handle</code>, <code>rhs_node</code>, <code>value</code>, <code>sanitized</code>, <code>sanitizes</code>, <code>sub</code>, <code>file</code>, <code>line</code>, <code>statement</code></td>
+		</tr>
+		<tr>
+			<td><code>StringLiteral</code></td>
+			<td><code>node</code>, <code>quote</code>, <code>value</code>, <code>interpolates</code>, <code>file</code>, <code>line</code></td>
+		</tr>
+		<tr>
+			<td><code>Interpolation</code></td>
+			<td><code>string</code>, <code>var</code>, <code>name</code>, <code>handle</code>, <code>offset</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Sub</code></td>
+			<td><code>node</code>, <code>name</code>, <code>package</code>, <code>prototype</code>, <code>anonymous</code>, <code>is_method</code>, <code>nparams</code>, <code>body</code>, <code>file</code>, <code>line</code>, <code>col</code></td>
+		</tr>
+		<tr>
+			<td><code>Param</code></td>
+			<td><code>sub</code>, <code>name</code>, <code>position</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>PackageDecl</code></td>
+			<td><code>name</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Include</code></td>
+			<td><code>type</code>, <code>module</code>, <code>version</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Import</code></td>
+			<td><code>module</code>, <code>name</code>, <code>package</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Return</code></td>
+			<td><code>sub</code>, <code>expr</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>Literal</code></td>
+			<td><code>kind</code>, <code>value</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>TaintSource</code></td>
+			<td><code>node</code>, <code>kind</code>, <code>description</code>, <code>var</code>, <code>file</code>, <code>line</code></td>
+		</tr>
+		<tr>
+			<td><code>TaintSink</code></td>
+			<td><code>node</code>, <code>kind</code>, <code>description</code>, <code>arg_index</code>, <code>call</code>, <code>file</code>, <code>line</code></td>
+		</tr>
+		<tr>
+			<td><code>TaintFlow</code></td>
+			<td><code>kind</code>, <code>via</code>, <code>call</code>, <code>source</code>, <code>sink</code>, <code>source_node</code>, <code>sink_node</code>, <code>source_file</code>, <code>sink_file</code>, <code>nsteps</code></td>
+		</tr>
+		<tr>
+			<td><code>TaintPathStep</code></td>
+			<td><code>flow</code>, <code>position</code>, <code>node</code>, <code>kind</code>, <code>description</code>, <code>node_kind</code>, <code>file</code>, <code>line</code>, <code>col</code></td>
+		</tr>
+		<tr>
+			<td><code>SanitizedVar</code></td>
+			<td><code>var</code>, <code>name</code>, <code>reason</code>, <code>file</code>, <code>line</code>, <code>node</code></td>
+		</tr>
+		<tr>
+			<td><code>ExprRef</code></td>
+			<td><code>owner_kind</code>, <code>owner_id</code>, <code>var</code>, <code>node</code>, <code>name</code></td>
+		</tr>
+		<tr>
+			<td><code>File</code></td>
+			<td><code>path</code>, <code>lines</code>, <code>bytes</code></td>
+		</tr>
+		<tr>
+			<td><code>Metric</code></td>
+			<td><code>name</code>, <code>value</code></td>
+		</tr>
+	</tbody>
+</table>
+</div>
+
+<h2>The database</h2>
+<p>A database is a directory:</p>
+<pre><code>perl-db/
+|-- codeql-database.yml     # language, extractor version, file count, LOC
+|-- db-perl/perl.db         # SQLite fact store
+`-- log/</code></pre>
+<p>
+	Because it is an ordinary SQLite database, you can query it with
+	<code>sqlite3</code> without CodeQL4Perl in the loop:
+</p>
+<pre><code>sqlite3 perl-db/db-perl/perl.db \
+  "SELECT c.name, f.path, c.line FROM calls c JOIN files f ON f.id = c.file
+   WHERE c.name = 'system'"
+
+sqlite3 perl-db/db-perl/perl.db \
+  "SELECT via, kind, source_file, source_line, sink_file, sink_line FROM TaintFlow"</code></pre>
+<p>
+	<code>bin/codeql4perl database print-schema perl-db</code> lists the
+	relations and their columns, and <code>database print-ast file.pl</code>
+	shows the tree the extractor builds for one file.
+</p>
+
+<div class="note">
+	<p>
+		<strong>What is not in the language.</strong> There are no compiled query
+		packs or library modules: relations are always available and
+		<code>import</code> lines are documentation. Classes, predicates and
+		recursive QL are not implemented &mdash; the supported shape is the
+		<code>from</code>/<code>where</code>/<code>select</code> above.
+	</p>
+</div>
+
+<p class="pager">
+	<a href="dataflow.html">&larr; Dataflow</a>
+	<a href="ci.html">CI &rarr;</a>
+</p>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

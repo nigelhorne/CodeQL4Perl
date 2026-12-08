@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CI &mdash; CodeQL4Perl</title>
+<meta name="description" content="Running CodeQL4Perl in GitHub Actions: SARIF upload to code scanning, failing only on new findings with a baseline, and what a SARIF result carries.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="ci.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="CI &mdash; CodeQL4Perl">
+<meta property="og:description" content="Running CodeQL4Perl in GitHub Actions: SARIF upload to code scanning, failing only on new findings with a baseline, and what a SARIF result carries.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html">Overview</a>
+			<a href="queries.html">Queries</a>
+			<a href="dataflow.html">Dataflow</a>
+			<a href="ql.html">Query language</a>
+			<a href="ci.html" aria-current="page">CI</a>
+			<a href="install.html">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">GitHub Actions &middot; SARIF &middot; baselines</p>
+	<h1>CI</h1>
+	<p class="lead">
+		The analyser runs as one step in a workflow and uploads SARIF to the
+		Security &gt; Code scanning tab. Pin CodeQL4Perl by commit so the analyser
+		version is reproducible, keep the fact database outside the workspace,
+		and decide whether the job fails for every finding or only for new ones.
+	</p>
+</div>
+
+<h2>Using it next to the project</h2>
+<p>
+	CodeQL4Perl is a plain Perl program, not a CPAN distribution:
+	<code>bin/codeql4perl</code> adds its own <code>lib/</code> through
+	<code>FindBin</code>, so a checkout can be run from any working directory.
+	Clone it next to the project you want to analyse (or add it as a
+	submodule), install its dependencies, and point <code>--source-root</code>
+	at that project:
+</p>
+<pre><code>git clone https://github.com/&lt;owner&gt;/CodeQL4Perl.git ~/CodeQL4Perl
+(cd ~/CodeQL4Perl &amp;&amp; cpanm --installdeps .)
+
+cd ~/my-perl-project
+~/CodeQL4Perl/bin/codeql4perl database create /tmp/my-perl-db --source-root .
+~/CodeQL4Perl/bin/codeql4perl database analyze /tmp/my-perl-db --format sarif -o results.sarif</code></pre>
+<p>
+	Paths in the results (and in SARIF) are relative to
+	<code>--source-root</code>, so use the repository root as the source root
+	when the SARIF will be uploaded to GitHub code scanning.
+</p>
+
+<h2>GitHub Actions</h2>
+<p>
+	This workflow analyses the repository on every push and pull request and
+	uploads the SARIF. It checks out CodeQL4Perl into <code>.codeql4perl</code>
+	next to the project and keeps the fact database out of the workspace with
+	<code>$RUNNER_TEMP</code>.
+</p>
+<pre><code>name: Perl security analysis
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  codeql4perl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check out CodeQL4Perl
+        uses: actions/checkout@v7
+        with:
+          repository: &lt;owner&gt;/CodeQL4Perl
+          path: .codeql4perl
+          ref: &lt;commit-sha&gt;        # pin the analyser version
+
+      - name: Set up Perl
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl: '5.38'
+
+      - name: Install dependencies
+        working-directory: .codeql4perl
+        run: cpanm --notest --installdeps .
+
+      - name: Extract facts
+        run: &gt;-
+          perl .codeql4perl/bin/codeql4perl database create "$RUNNER_TEMP/perl-db"
+          --source-root . --overwrite --exclude '/(?:vendor|xt)/'
+
+      - name: Run the security queries
+        run: &gt;-
+          perl .codeql4perl/bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"
+          --format sarif -o results.sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: codeql4perl</code></pre>
+
+<h3>Failing the job</h3>
+<p>
+	Add <code>--fail-on-findings</code> to the analysis step and give the upload
+	step <code>if: always()</code>, so the SARIF is published even when the
+	analysis fails the job:
+</p>
+<pre><code>      - name: Run the security queries
+        run: &gt;-
+          perl .codeql4perl/bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db"
+          --format sarif -o results.sarif --fail-on-findings
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: codeql4perl</code></pre>
+
+<h2 id="baseline">Reporting only new findings</h2>
+<p>
+	<code>--baseline previous.sarif</code> reports only findings whose
+	fingerprint is absent from that earlier SARIF log, so a pull request job can
+	show just the new results. A fingerprint is derived from the query id, file,
+	message and the occurrence of that message, never from line or column
+	numbers, so edits above a finding do not make it new.
+</p>
+<p>
+	A result is also matched by place (query id, file, line and column), so a
+	finding the analysis now reaches from a different source &mdash; which
+	changes its message and fingerprint but not the sink &mdash; is still the
+	one the baseline recorded. That distinction matters when a false positive
+	is fixed: removing a spurious flow can change the witness on a genuine
+	finding that was already accepted, and the place match keeps the baseline
+	honest without hiding a different finding on the same line.
+</p>
+<pre><code>bin/codeql4perl database analyze perl-db \
+    --format sarif -o results.sarif \
+    --baseline .github/codeql4perl-baseline.sarif \
+    --fail-on-findings</code></pre>
+<p>
+	It works with every output format, and <code>--fail-on-findings</code> then
+	means "new findings only". Commit the baseline alongside the workflow and
+	refresh it only when a finding has been reviewed and accepted &mdash;
+	otherwise an accepted risk becomes invisible rather than accepted.
+</p>
+<div class="note">
+	<p>
+		<strong>The baseline is evidence, not a mute button.</strong> Prefer
+		fixing a false positive in the analyser, or
+		<a href="queries.html#suppressing">suppressing the one sink</a> with a
+		comment that says why, to adding a result to the baseline. A baseline
+		entry has no explanation attached; a suppression sits beside the code it
+		excuses.
+	</p>
+</div>
+
+<h2>What the SARIF carries</h2>
+<ul>
+	<li><strong>Rules</strong> with the query id, name, short description and CWE tags, so code scanning groups results by query.</li>
+	<li><strong>Regions</strong> with the file, start line and column, and the end position when the extractor has one.</li>
+	<li><strong>Severity and precision</strong> from the query metadata, mapped to SARIF levels and properties.</li>
+	<li><strong>Fingerprints</strong> computed from content, used for the baseline and for GitHub's own deduplication.</li>
+	<li><strong>Code flows</strong> from the recorded dataflow path, when a <code>path-problem</code> query selected a source and a sink.</li>
+</ul>
+<p>
+	Without code scanning the same commands work in any CI: install the
+	dependencies, run <code>database create</code> and
+	<code>database analyze</code>, and keep the text, CSV, JSON or SARIF output
+	as a build artifact.
+</p>
+
+<h2>Exit codes</h2>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Status</th><th>Meaning</th></tr>
+	</thead>
+	<tbody>
+		<tr><td><code>0</code></td><td>Success; with <code>--fail-on-findings</code>, no findings (or no new findings, with a baseline).</td></tr>
+		<tr><td><code>1</code></td><td>An error, or findings with <code>--fail-on-findings</code>.</td></tr>
+		<tr><td><code>2</code></td><td>Unknown command.</td></tr>
+	</tbody>
+</table>
+</div>
+
+<div class="note">
+	<p>
+		<strong>Private repositories</strong> need GitHub Advanced Security for
+		code scanning. Public repositories can upload SARIF for free.
+	</p>
+</div>
+
+<p class="pager">
+	<a href="ql.html">&larr; Query language</a>
+	<a href="install.html">Install &rarr;</a>
+</p>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

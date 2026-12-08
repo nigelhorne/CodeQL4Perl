@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Queries &mdash; CodeQL4Perl</title>
+<meta name="description" content="The ten security queries in CodeQL4Perl, the CWE each covers, how severity works, and how to suppress an accepted finding in place.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="queries.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="Queries &mdash; CodeQL4Perl">
+<meta property="og:description" content="The ten security queries in CodeQL4Perl, the CWE each covers, how severity works, and how to suppress an accepted finding in place.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html">Overview</a>
+			<a href="queries.html" aria-current="page">Queries</a>
+			<a href="dataflow.html">Dataflow</a>
+			<a href="ql.html">Query language</a>
+			<a href="ci.html">CI</a>
+			<a href="install.html">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">Ten security queries and a metrics report</p>
+	<h1>Queries</h1>
+	<p class="lead">
+		The query pack covers the classic Perl vulnerability classes: untrusted
+		input reaching a shell, the Perl parser, SQL, a filesystem path, a format
+		string, a regex, a deserialiser, a token generator, or a credential
+		written into the source. Each result names its query id, so it can be
+		filtered, baselined or suppressed.
+	</p>
+</div>
+
+<h2>The query pack</h2>
+<div class="table-wrap">
+<table>
+	<caption>Pack <code>codeql4perl/perl-security</code>, eleven query files, ten of them security findings.</caption>
+	<thead>
+		<tr><th>Query ID</th><th>Detects</th><th>CWE</th><th>Severity</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td><code>perl/command-injection</code></td>
+			<td>Tainted data reaching <code>system</code>, <code>exec</code>, <code>qx</code>/backticks, <code>readpipe</code>, or two-argument <code>open</code></td>
+			<td>78</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/code-injection</code></td>
+			<td>Tainted data reaching string <code>eval</code>, <code>do</code> or <code>require</code></td>
+			<td>95</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/sql-injection</code></td>
+			<td>Tainted data interpolated into a DBI statement</td>
+			<td>89</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/path-traversal</code></td>
+			<td>Tainted data controlling <code>open</code>, <code>unlink</code>, <code>rename</code>, <code>chmod</code>, <code>utime</code> and the other file operations</td>
+			<td>22</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/format-string</code></td>
+			<td>Tainted data used as a <code>printf</code>/<code>sprintf</code> format</td>
+			<td>134</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/regex-injection</code></td>
+			<td>Tainted data compiled with <code>qr//</code></td>
+			<td>1333, 730</td>
+			<td>warning</td>
+		</tr>
+		<tr>
+			<td><code>perl/unsafe-deserialization</code></td>
+			<td>Tainted data passed to <code>Storable::thaw</code>, <code>YAML::Load</code> and the other deserialisers</td>
+			<td>502</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/insecure-randomness</code></td>
+			<td><code>rand</code>/<code>srand</code> generating tokens, passwords, salts and keys</td>
+			<td>338</td>
+			<td>warning</td>
+		</tr>
+		<tr>
+			<td><code>perl/hardcoded-credentials</code></td>
+			<td>Passwords, keys and tokens assigned literal values</td>
+			<td>798</td>
+			<td>error</td>
+		</tr>
+		<tr>
+			<td><code>perl/world-writable-file</code></td>
+			<td><code>chmod</code> with <code>0777</code>, <code>0666</code> and similar modes</td>
+			<td>732</td>
+			<td>warning</td>
+		</tr>
+		<tr>
+			<td><code>perl/metrics</code></td>
+			<td>Database statistics &mdash; a <code>metric</code> query, not a finding</td>
+			<td>&ndash;</td>
+			<td>&ndash;</td>
+		</tr>
+	</tbody>
+</table>
+</div>
+
+<h2>What each query reports</h2>
+
+<h3><code>perl/command-injection</code></h3>
+<p>
+	A shell invocation taken from user input. <code>system</code> and
+	<code>exec</code> are shell sinks only with a single argument, because more
+	than one argument runs the program directly with no shell to interpret it.
+	Two-argument <code>open</code> is both a command sink and a path sink;
+	three-argument <code>open</code> is only a path sink.
+</p>
+
+<h3><code>perl/code-injection</code></h3>
+<p>
+	Untrusted input evaluated as Perl: a string <code>eval</code>, or a
+	<code>do</code> or <code>require</code> of a variable. The block form
+	<code>eval { ... }</code> evaluates fixed code and is not this sink.
+</p>
+
+<h3><code>perl/sql-injection</code></h3>
+<p>
+	A tainted value interpolated into a statement passed to DBI. A statement
+	built from placeholders with the values bound separately is clean, as is one
+	whose identifiers are checked against the schema and the taint that reaches
+	the query object sits in a field the statement never reads.
+</p>
+
+<h3><code>perl/path-traversal</code></h3>
+<p>
+	A tainted value controlling where a file operation looks. <code>chmod</code>
+	and <code>utime</code> report their file list, not the mode or the times,
+	and <code>printf</code> reports its format, not a leading filehandle
+	(<code>printf STDERR $fmt</code>, <code>printf {$fh} $fmt</code>).
+</p>
+
+<h3><code>perl/format-string</code></h3>
+<p>
+	A tainted value used as the format of <code>printf</code> or
+	<code>sprintf</code>, so its <code>%</code> directives are read from the
+	input. The leading filehandle form is split off first, which is why the
+	format is the argument that is reported.
+</p>
+
+<h3><code>perl/regex-injection</code></h3>
+<p>
+	User input compiled into a pattern with <code>qr//</code>, letting the input
+	change what the pattern matches or make it catastrophically slow.
+	<code>quotemeta</code> clears this kind.
+</p>
+
+<h3><code>perl/unsafe-deserialization</code></h3>
+<p>
+	Untrusted bytes handed to a deserialiser that can instantiate objects or
+	load classes, such as <code>Storable::thaw</code> or <code>YAML::Load</code>.
+</p>
+
+<h3><code>perl/insecure-randomness</code></h3>
+<p>
+	<code>rand</code> or <code>srand</code> producing something whose name says
+	it is a token, password, salt or key. Perl's <code>rand</code> is not a
+	cryptographic generator, so a value built this way is guessable.
+</p>
+
+<h3><code>perl/hardcoded-credentials</code></h3>
+<p>
+	A password, secret, key or token assigned a literal value. This one is a
+	pattern query, not a taint query: it looks at the assignment itself, so
+	there is no flow to show and no sink to suppress.
+</p>
+
+<h3><code>perl/world-writable-file</code></h3>
+<p>
+	<code>chmod</code> giving a file a mode such as <code>0777</code> or
+	<code>0666</code> that lets every account on the machine write to it.
+</p>
+
+<h3><code>perl/metrics</code></h3>
+<p>
+	Counts of the facts extracted from the tree &mdash; files, lines, nodes,
+	subroutines, calls, strings, taint sources, sinks and flows. It is a
+	<code>metric</code> query, printed as a table, and never counted as a
+	finding.
+</p>
+
+<h2>Severity</h2>
+<p>
+	Severity is the confidence of the query that reported a finding:
+	<code>error</code> is a definite security defect, <code>warning</code> a
+	lower-confidence or heuristic result. Both are reported and both fail
+	<code>--fail-on-findings</code>; <code>--min-severity error</code> leaves the
+	warnings out of the output. The text report ends with a legend only when
+	there is at least one finding, so a clean run stays short.
+</p>
+
+<h2 id="suppressing">Suppressing an accepted finding</h2>
+<p>
+	A sink-based finding can be marked in place with a comment on the sink's
+	line:
+</p>
+<pre><code>system("ls $dir");   # codeql4perl-ignore [perl/command-injection]</code></pre>
+<p>
+	On a line of its own the comment applies to the next line, which suits a
+	multi-line call, and without a query id it silences every sink-based query
+	on that line:
+</p>
+<pre><code># codeql4perl-ignore [perl/path-traversal]
+mkdir($dir);
+
+mkdir($cache);       # codeql4perl-ignore</code></pre>
+<p>
+	Suppression happens during extraction, so a suppressed sink never appears in
+	<code>taint_sinks</code>, <code>taint_flows</code> or any output format. The
+	query id is the one in brackets on each result. Only the sink-based queries
+	are affected &mdash; command, code and SQL injection, path traversal, format
+	string, regex injection and unsafe deserialization. The literal and
+	call-pattern queries (hard-coded credentials, insecure randomness,
+	world-writable file) are not.
+</p>
+
+<h2>What it deliberately does not report</h2>
+<div class="grid">
+	<article class="card">
+		<span class="tag">Sanitisers</span>
+		<h3>Cleaned values stay clean</h3>
+		<p>
+			<code>int</code>, <code>abs</code> and <code>looks_like_number</code>
+			clear every kind; <code>quotemeta</code> clears command, path and
+			regex; <code>basename</code> clears path; <code>uri_escape</code>
+			clears command and SQL; <code>$dbh-&gt;quote</code> clears SQL. HTML
+			escapers protect none of these sinks and are not sanitisers.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">False positives</span>
+		<h3>An unknown method is not a pipe</h3>
+		<p>
+			An unresolved method call on an object of unknown class does not pass
+			its arguments through merely because the project defines a sub of that
+			name. <code>$cache-&gt;get($spec)</code> is not a flow to the caller's
+			sink. A library method such as <code>$file-&gt;child($path)</code>, or
+			a class-named call such as <code>Mojo::File-&gt;new($path)</code>,
+			still passes its argument through.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">False positives</span>
+		<h3>Hash slots are separate</h3>
+		<p>
+			Taint stored in <code>$h{path}</code> reaches a read of
+			<code>$h{path}</code> but not <code>$h{sql}</code>. A query object that
+			holds the file it read from does not taint the SQL assembled from
+			schema-checked identifiers and bound values.
+		</p>
+	</article>
+
+	<article class="card">
+		<span class="tag">False positives</span>
+		<h3>Fixed commands are fixed</h3>
+		<p>
+			A literal format, a multi-argument <code>system</code>, a bound SQL
+			parameter, <code>quotemeta</code>, and an anchored validation guard
+			such as <code>if ($name =~ /^\d+$/)</code> are all clean from the guard
+			onwards. The clean fixture in <code>t/fixtures/clean</code> must stay
+			finding-free.
+		</p>
+	</article>
+</div>
+
+<p class="pager">
+	<a href="index.html">&larr; Overview</a>
+	<a href="dataflow.html">Dataflow &rarr;</a>
+</p>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

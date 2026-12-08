@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install &mdash; CodeQL4Perl</title>
+<meta name="description" content="Requirements, commands, database lifecycle, schema upgrades, tests and layout for CodeQL4Perl.">
+<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161b" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="install.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CodeQL4Perl">
+<meta property="og:title" content="Install &mdash; CodeQL4Perl">
+<meta property="og:description" content="Requirements, commands, database lifecycle, schema upgrades, tests and layout for CodeQL4Perl.">
+<meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="../css/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+	<div class="wrap header-inner">
+		<a class="brand" href="index.html">
+			<span class="brand-name">CodeQL4Perl</span>
+			<span class="brand-tag">CodeQL-style analysis for Perl</span>
+		</a>
+		<nav class="site-nav" aria-label="Main">
+			<a href="index.html">Overview</a>
+			<a href="queries.html">Queries</a>
+			<a href="dataflow.html">Dataflow</a>
+			<a href="ql.html">Query language</a>
+			<a href="ci.html">CI</a>
+			<a href="install.html" aria-current="page">Install</a>
+		</nav>
+	</div>
+</header>
+
+<main id="main" class="wrap">
+
+<div class="hero">
+	<p class="eyebrow">Get it running</p>
+	<h1>Install and run</h1>
+	<p class="lead">
+		Clone the repository, install four ordinary Perl modules, and run
+		<code>bin/codeql4perl</code>. There is no service to start and no
+		compiler to fetch: the analyser is the checkout.
+	</p>
+</div>
+
+<h2>Requirements</h2>
+<div class="table-wrap">
+<table>
+	<caption>All four are on CPAN; the list lives in <code>cpanfile</code>.</caption>
+	<thead>
+		<tr><th>Requirement</th><th>Version</th><th>Why</th></tr>
+	</thead>
+	<tbody>
+		<tr>
+			<td>Perl</td>
+			<td>5.16 or newer</td>
+			<td>The language the analyser is written in and analyses. It is developed on 5.40.</td>
+		</tr>
+		<tr>
+			<td><code>PPI</code></td>
+			<td>any recent release</td>
+			<td>The Perl parser the extractor walks.</td>
+		</tr>
+		<tr>
+			<td><code>DBI</code> and <code>DBD::SQLite</code></td>
+			<td>any recent release</td>
+			<td>The fact database.</td>
+		</tr>
+		<tr>
+			<td><code>JSON::PP</code></td>
+			<td>core since 5.14</td>
+			<td>JSON output and SARIF, which is JSON.</td>
+		</tr>
+	</tbody>
+</table>
+</div>
+
+<h2>Install</h2>
+<pre><code>git clone https://github.com/nigelhorne/CodeQL4Perl.git
+cd CodeQL4Perl
+cpanm --installdeps .</code></pre>
+<p>
+	CodeQL4Perl is a plain Perl program, not a CPAN distribution:
+	<code>bin/codeql4perl</code> adds its own <code>lib/</code> through
+	<code>FindBin</code>, so it can be run from any working directory and does
+	not need to be installed into <code>@INC</code>. Keep the checkout beside
+	the project you are analysing, or add it as a submodule, and call it by
+	path.
+</p>
+
+<h2>Commands</h2>
+<pre><code>codeql4perl database create &lt;db&gt; --source-root &lt;dir&gt; [--include RE] [--exclude RE]
+                            [--overwrite] [--no-taint] [--quiet]
+codeql4perl database analyze &lt;db&gt; [--format text|csv|json|sarif] [-o FILE]
+                            [--query &lt;id|path&gt;]... [--search-path &lt;dir&gt;]...
+                            [--min-severity error|warning|note]
+                            [--baseline &lt;previous.sarif&gt;] [--list-queries]
+                            [--fail-on-findings]
+codeql4perl query run &lt;query.ql&gt; --database &lt;db&gt; [--format ...] [-o FILE]
+codeql4perl query list [--search-path &lt;dir&gt;]...
+codeql4perl database print-schema &lt;db&gt;
+codeql4perl database print-ast &lt;file&gt;
+codeql4perl version</code></pre>
+<p>
+	Exit codes: <code>0</code> success, <code>1</code> error (or findings with
+	<code>--fail-on-findings</code>), <code>2</code> unknown command.
+</p>
+
+<h3>Choosing what is extracted</h3>
+<p>
+	<code>--include</code> and <code>--exclude</code> are regular expressions
+	matched against the absolute file path, so <code>--exclude '/vendor/'</code>
+	skips a vendored tree and <code>--include '/lib/'</code> restricts the
+	analysis to <code>lib/</code>. <code>.git</code>, <code>blib</code>,
+	<code>local</code>, <code>node_modules</code>, <code>_build</code> and
+	similar build directories are always skipped. <code>--no-taint</code>
+	extracts the facts without running the taint pass, and <code>--quiet</code>
+	keeps <code>database create</code> from printing its counts.
+</p>
+
+<h3>Make targets</h3>
+<pre><code>make test    # prove -Ilib t
+make demo    # build a demo database from t/fixtures and analyse it
+make sarif   # build the same database and write results.sarif
+make clean   # remove the demo database and results.sarif</code></pre>
+
+<h2>Databases and schema upgrades</h2>
+<p>
+	A database records the schema version it was built with in
+	<code>codeql-database.yml</code>. After upgrading CodeQL4Perl, recreate it
+	with <code>database create ... --overwrite</code>:
+	<code>database analyze</code> refuses a database built by an older schema,
+	rather than failing later with a missing-column SQL error. It also compares
+	the columns SQLite actually has with the current schema, so a database that
+	claims the current version but has lost a column is refused the same way.
+</p>
+<p>
+	The database is disposable. Deleting the directory loses only the facts,
+	which <code>database create</code> rebuilds from the source tree.
+	<code>database analyze</code> never writes to it.
+</p>
+
+<h2>Tests</h2>
+<pre><code>prove -Ilib t</code></pre>
+<p>
+	401 assertions across thirty test files: the interpolation scanner,
+	the extractor's facts, the taint analysis and every query against a
+	vulnerable fixture (all expected findings, and no findings for safe patterns
+	such as <code>quotemeta</code>, bound SQL parameters, validated input,
+	multi-argument <code>system</code> and a value kept in the hash slot it was
+	stored in), the recorded dataflow paths, the query language, all four output
+	formats including SARIF <code>codeFlows</code>, lexical scoping, option
+	values from <code>GetOptions</code> reaching sinks, cross-file and
+	package-qualified calls, class method dispatch through <code>new</code> and
+	<code>bless</code>, per-sink-kind sanitisers, sink argument positions,
+	inline suppression comments, baseline matching, and the CLI end to end.
+</p>
+<p>
+	The suite runs on Perl 5.38, 5.42 and 5.44 in CI, followed by a
+	self-analysis of <code>lib/</code> against
+	<code>.github/codeql4perl-baseline.sarif</code> with
+	<code>--fail-on-findings</code>, so a new finding in the analyser's own
+	code fails the build.
+</p>
+
+<h3>Fuzzing</h3>
+<pre><code>tools/fuzz-extractor --iterations 200</code></pre>
+<p>
+	The harness reads the checked-in seeds in <code>t/fuzz/seeds/</code>, adds
+	deterministic mutations (<code>--seed</code>, <code>--iterations</code>) and
+	runs each snippet through the extractor in a child process with a per-case
+	timeout (<code>--timeout</code>, default 5 seconds). A hang is killed and
+	reported as a timeout, as is any non-zero exit, and the script exits 1 if
+	either happens. The seeds include the old <code>$#</code> shape that used to
+	loop forever, so that class of regression fails in seconds.
+	<code>t/17-fuzz.t</code> runs the whole seed corpus and a dozen mutations as
+	part of the normal suite.
+</p>
+
+<h2>Layout</h2>
+<div class="table-wrap">
+<table>
+	<thead>
+		<tr><th>Path</th><th>What it is</th></tr>
+	</thead>
+	<tbody>
+		<tr><td><code>bin/codeql4perl</code></td><td>Command-line entry point.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl.pm</code></td><td>Version and overview.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Schema.pm</code></td><td>Table DDL and the query-visible relations.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Database.pm</code></td><td>Database creation, fact insertion and reading.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Extractor.pm</code></td><td>PPI tree to facts, sources and sinks; the knowledge tables.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Interpolate.pm</code></td><td>String interpolation scanner.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Taint.pm</code></td><td>The taint dataflow.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/QL.pm</code></td><td>Query language parser and SQL compiler.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Engine.pm</code></td><td>Query evaluation and location resolution.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/Output.pm</code></td><td>Text, CSV, JSON and SARIF output.</td></tr>
+		<tr><td><code>lib/CodeQL4Perl/CLI.pm</code></td><td>The commands.</td></tr>
+		<tr><td><code>ql/perl/security/</code></td><td>The security query pack (<code>qlpack.yml</code> and eleven queries).</td></tr>
+		<tr><td><code>t/</code></td><td>Tests, fixtures, fuzz seeds and an example query.</td></tr>
+		<tr><td><code>tools/fuzz-extractor</code></td><td>Fuzz and regression harness for the extractor.</td></tr>
+	</tbody>
+</table>
+</div>
+
+<div class="note">
+	<p>
+		<strong>Contributing.</strong> Documentation is the specification: when
+		the code and the README disagree, fix the code or report the difference.
+		The test count in the README stays in step with
+		<code>prove -Ilib t</code>, and after changing <code>lib/</code> the
+		self-analysis with the baseline is rerun, since a new finding there fails
+		CI.
+	</p>
+</div>
+
+<p class="pager">
+	<a href="ci.html">&larr; CI</a>
+	<a href="index.html">Overview &rarr;</a>
+</p>
+
+</main>
+
+<footer class="site-footer">
+	<div class="wrap">
+		<p>CodeQL4Perl by Nigel Horne. Released under the GPL2.</p>
+		<p>
+			<a href="https://github.com/nigelhorne/CodeQL4Perl">GitHub</a> &middot;
+			<a href="https://github.com/nigelhorne/CodeQL4Perl/issues">Issues</a>
+		</p>
+	</div>
+</footer>
+
+</body>
+</html>

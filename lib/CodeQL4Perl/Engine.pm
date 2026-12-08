@@ -102,15 +102,15 @@ sub _path_for {
     my $key = $source->{id} . ':' . $sink->{id};
     return $self->{path_cache}{$key} if exists $self->{path_cache}{$key};
 
-    my $flow = $self->{db}->select_row(
-        'SELECT id FROM taint_flows WHERE source_node = ? AND sink_node = ?
-         ORDER BY id LIMIT 1', $source->{id}, $sink->{id});
+    my $flow = $self->{db}->row('taint_flows', ['id'],
+        where => { source_node => $source->{id}, sink_node => $sink->{id} },
+        order => 'id');
 
     my @steps;
     if ($flow) {
-        my $rows = $self->{db}->select_all(
-            'SELECT node, kind, description FROM taint_steps
-             WHERE flow = ? ORDER BY position', $flow->{id});
+        my $rows = $self->{db}->rows('taint_steps',
+            [qw(node kind description)],
+            where => { flow => $flow->{id} }, order => 'position');
         for my $step (@$rows) {
             my $info = $self->_node_info($step->{node}, $cache);
             next unless $info;

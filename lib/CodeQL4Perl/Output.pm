@@ -109,11 +109,30 @@ sub attach_fingerprints {
     return;
 }
 
+# The place a finding occupies: query, file, line and column.  A baseline with
+# a result there already knows the sink, even when the dataflow witness it
+# reported has since changed (another source reaching the same sink), which
+# leaves the fingerprint different though the finding is the same.
+sub baseline_location_key {
+    my ($class, $id, $loc) = @_;
+    return undef unless defined $id && ref $loc eq 'HASH';
+    return undef unless defined $loc->{file} && defined $loc->{line};
+    return join("\0", $id, $loc->{file}, $loc->{line}, $loc->{col} // '');
+}
+
 # Drop the rows whose fingerprint is already present in the baseline, keeping
-# the parallel dataflow paths aligned with the surviving rows.
+# the parallel dataflow paths aligned with the surviving rows.  A result is
+# also matched by place, so a finding whose reported witness changed (same
+# query, file, line and column) is not made new by the analysis improving.
 sub apply_baseline {
     my ($class, $results, $baseline) = @_;
     $class->attach_fingerprints($results);
+
+    # An older caller may pass the fingerprint set itself.
+    my ($known_fingerprints, $known_locations) =
+        ref $baseline eq 'HASH' && ref $baseline->{fingerprints} eq 'HASH'
+        ? ($baseline->{fingerprints}, $baseline->{locations} || {})
+        : ($baseline, {});
 
     for my $result (@$results) {
         my $rows         = $result->{rows} || [];
@@ -123,7 +142,17 @@ sub apply_baseline {
 
         for my $i (0 .. $#$rows) {
             my $fingerprint = $fingerprints->[$i];
-            next if defined $fingerprint && $baseline->{$fingerprint};
+            next if defined $fingerprint && $known_fingerprints->{$fingerprint};
+            # The same sink reported through a different dataflow witness has
+            # a different message at the same place.  A message the baseline
+            # already has there is a duplicate left to the fingerprint and its
+            # occurrence, which keeps two identical findings distinct.
+            my $where = $class->baseline_location_key(
+                $result->{meta}{id}, location_for($rows->[$i]));
+            if (defined $where && ref $known_locations->{$where} eq 'HASH') {
+                my $message = message_for($rows->[$i]);
+                next if !$known_locations->{$where}{$message};
+            }
             push @rows_kept, $rows->[$i];
             push @fingerprints_kept, $fingerprint;
             push @paths_kept, $paths->[$i] if $paths && defined $paths->[$i];

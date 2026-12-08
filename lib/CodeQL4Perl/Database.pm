@@ -307,9 +307,7 @@ sub set_metric {
 
 sub get_metric {
     my ($self, $name) = @_;
-    my $row = $self->{dbh}->selectrow_array('SELECT value FROM metrics WHERE name = ?',
-        undef, $name);
-    return $row;
+    return $self->value('metrics', 'value', where => { name => $name });
 }
 
 # Stable ids for files and variables, so the extractor can deduplicate.
@@ -318,9 +316,7 @@ sub file_id {
     my $ids = $self->{file_ids};
     return $ids->{$path} if exists $ids->{$path};
     $self->{dbh}->do('INSERT OR IGNORE INTO files (path) VALUES (?)', undef, $path);
-    my ($id) = $self->{dbh}->selectrow_array('SELECT id FROM files WHERE path = ?',
-        undef, $path);
-    return $ids->{$path} = $id;
+    return $ids->{$path} = $self->value('files', 'id', where => { path => $path });
 }
 
 # Variables are identified by their lexical scope: `scope` is the node of the
@@ -338,9 +334,9 @@ sub variable_id {
     my $ids = $self->{var_ids};
     return $ids->{$key} if exists $ids->{$key};
 
-    my ($id) = $self->{dbh}->selectrow_array(
-        'SELECT id FROM variables WHERE name = ? AND scope = ? AND package = ?
-         ORDER BY id LIMIT 1', undef, $name, $scope, $pkg);
+    my $id = $self->value('variables', 'id',
+        where => { name => $name, scope => $scope, package => $pkg },
+        order => 'id');
     return $ids->{$key} = $id if defined $id;
 
     return $ids->{$key} = $self->_new_variable($name, $file, $pkg, $scope, $kind);
@@ -388,14 +384,11 @@ sub find_variable_id {
     my ($self, $name, %opt) = @_;
     return undef unless defined $name;
     if (defined $opt{file}) {
-        my ($id) = $self->{dbh}->selectrow_array(
-            'SELECT id FROM variables WHERE name = ? AND file = ?',
-            undef, $name, $opt{file});
+        my $id = $self->value('variables', 'id',
+            where => { name => $name, file => $opt{file} });
         return $id if defined $id;
     }
-    my ($id) = $self->{dbh}->selectrow_array(
-        'SELECT id FROM variables WHERE name = ? ORDER BY id LIMIT 1', undef, $name);
-    return $id;
+    return $self->value('variables', 'id', where => { name => $name }, order => 'id');
 }
 
 sub clear {
@@ -407,9 +400,7 @@ sub clear {
 sub node_line {
     my ($self, $node_id) = @_;
     return undef unless defined $node_id;
-    my ($line) = $self->{dbh}->selectrow_array(
-        'SELECT line FROM nodes WHERE id = ?', undef, $node_id);
-    return $line;
+    return $self->value('nodes', 'line', where => { id => $node_id });
 }
 
 sub select_all {
@@ -424,6 +415,116 @@ sub select_row {
     my $sth = $self->{dbh}->prepare($sql);
     $sth->execute(@bind);
     return $sth->fetchrow_hashref;
+}
+
+# SQL is written here rather than by the readers.  A caller says which table,
+# columns and filter it wants and gets hashrefs back; the statement is built
+# and bound in one place.  Only equality filters and IS NOT NULL are offered:
+# that is all the fact readers need, and anything more expressive is a query
+# (or a named method below) rather than a caller's business.
+sub rows {
+    my ($self, $table, $columns, %opt) = @_;
+
+    my @columns = map { _identifier($_, 'column name') } @{ $columns || [] };
+    die "rows: no columns requested from $table\n" unless @columns;
+
+    my ($sql, $bind) = $self->_select_sql(join(', ', @columns), $table, %opt);
+    return $self->select_all($sql, @$bind);
+}
+
+# The first matching row, or undef.  `order` decides which one that is.
+sub row {
+    my ($self, $table, $columns, %opt) = @_;
+    $opt{limit} = 1;
+    my $rows = $self->rows($table, $columns, %opt);
+    return $rows->[0];
+}
+
+# One column of the first matching row, or undef.
+sub value {
+    my ($self, $table, $column, %opt) = @_;
+    my $row = $self->row($table, [$column], %opt);
+    return $row ? $row->{$column} : undef;
+}
+
+sub count {
+    my ($self, $table, %opt) = @_;
+    my ($sql, $bind) = $self->_select_sql('COUNT(*)', $table, %opt);
+    my ($n) = $self->{dbh}->selectrow_array($sql, undef, @$bind);
+    return $n // 0;
+}
+
+sub sum {
+    my ($self, $table, $column, %opt) = @_;
+    _identifier($column, 'column name');
+    my ($sql, $bind) = $self->_select_sql("SUM($column)", $table, %opt);
+    my ($total) = $self->{dbh}->selectrow_array($sql, undef, @$bind);
+    return $total // 0;
+}
+
+# The columns of a table or view, in the order it declares them.
+sub columns {
+    my ($self, $relation) = @_;
+    my $sth = $self->{dbh}->prepare(
+        'SELECT * FROM ' . _identifier($relation, 'relation name') . ' LIMIT 0');
+    $sth->execute;
+    my @columns = @{ $sth->{NAME} };
+    $sth->finish;
+    return \@columns;
+}
+
+sub _select_sql {
+    my ($self, $expr, $table, %opt) = @_;
+
+    my $sql = 'SELECT ' . $expr . ' FROM ' . _identifier($table, 'table name');
+    my @where;
+    my @bind;
+
+    for my $column (sort keys %{ $opt{where} || {} }) {
+        push @where, _identifier($column, 'column name') . ' = ?';
+        push @bind, $opt{where}{$column};
+    }
+    for my $column (@{ $opt{where_not_null} || [] }) {
+        push @where, _identifier($column, 'column name') . ' IS NOT NULL';
+    }
+
+    $sql .= ' WHERE ' . join(' AND ', @where) if @where;
+    $sql .= _order_clause($opt{order});
+    $sql .= ' LIMIT ' . int($opt{limit}) if defined $opt{limit};
+
+    return ($sql, \@bind);
+}
+
+# Table and column names cannot be bound as parameters, so check them before
+# they go into a statement.
+sub _identifier {
+    my ($name, $what) = @_;
+    die "invalid $what '$name'\n"
+        unless defined $name && !ref $name && $name =~ /\A[A-Za-z_]\w*\z/;
+    return $name;
+}
+
+sub _order_clause {
+    my ($order) = @_;
+    return '' unless defined $order;
+
+    my @parts;
+    for my $part (ref $order eq 'ARRAY' ? @$order : ($order)) {
+        my ($column, $direction) = $part =~ /\A([A-Za-z_]\w*)(?:\s+(ASC|DESC))?\z/i
+            or die "invalid order '$part'\n";
+        push @parts, $column . ($direction ? ' ' . uc $direction : '');
+    }
+    return @parts ? ' ORDER BY ' . join(', ', @parts) : '';
+}
+
+# Every call argument with the subroutine that makes the call: a join, so it
+# gets a name here rather than a SELECT in the analysis.
+sub call_args_with_sub {
+    my ($self) = @_;
+    return $self->select_all(
+        'SELECT a.id, a.call, a.position, a.node, a.value, a.text, a.sanitized,
+                a.sanitizes, a.source, a.nested_calls, c.sub AS sub
+         FROM call_args a JOIN calls c ON c.id = a.call');
 }
 
 sub node_location {
@@ -446,11 +547,9 @@ sub stats {
     my ($self) = @_;
     my %stats;
     for my $table (qw(files nodes subs calls variables strings taint_flows)) {
-        my ($n) = $self->{dbh}->selectrow_array("SELECT COUNT(*) FROM $table");
-        $stats{$table} = $n // 0;
+        $stats{$table} = $self->count($table);
     }
-    my ($loc) = $self->{dbh}->selectrow_array('SELECT SUM(lines) FROM files');
-    $stats{lines} = $loc // 0;
+    $stats{lines} = $self->sum('files', 'lines');
     return \%stats;
 }
 

@@ -1664,8 +1664,8 @@ sub _mark_assignment_calls {
         $self->{db}->do(
             'UPDATE calls SET assignment = ?, variable = ? WHERE id = ?',
             $assignment_id, $var_id, $cid);
-        my $rows = $self->{db}->select_all(
-            'SELECT nested_calls FROM call_args WHERE call = ?', $cid);
+        my $rows = $self->{db}->rows('call_args', ['nested_calls'],
+            where => { call => $cid });
         my @inner = grep { length }
             map { split /,/, ($_->{nested_calls} // '') } @$rows;
         $self->_mark_assignment_calls($assignment_id, $var_id, \@inner, $depth + 1)
@@ -1676,10 +1676,8 @@ sub _mark_assignment_calls {
 
 sub _arg_text {
     my ($self, $call_id, $position) = @_;
-    my $row = $self->{db}->select_row(
-        'SELECT text FROM call_args WHERE call = ? AND position = ?',
-        $call_id, $position);
-    return $row ? $row->{text} : undef;
+    return $self->{db}->value('call_args', 'text',
+        where => { call => $call_id, position => $position });
 }
 
 sub _record_source {
@@ -1729,8 +1727,7 @@ sub _source_for_call {
         return 0;
     }
 
-    my $row = $self->{db}->select_row('SELECT line FROM calls WHERE id = ?', $cid);
-    my $line = $row ? $row->{line} : undef;
+    my $line = $self->{db}->value('calls', 'line', where => { id => $cid });
     $self->{db}->insert('taint_sources', {
         node => $cnode, kind => 'call', description => $desc,
         file => $self->{file_id}, line => $line,
@@ -1770,10 +1767,9 @@ sub _sinks_for_call {
     my $arg_node_for = sub {
         my ($pos) = @_;
         return $cnode if $pos >= $nargs;
-        my $row = $self->{db}->select_row(
-            'SELECT id, node FROM call_args WHERE call = ? AND position = ?',
-            $cid, $pos);
-        return $row && $row->{node} ? $row->{node} : $cnode;
+        my $node = $self->{db}->value('call_args', 'node',
+            where => { call => $cid, position => $pos });
+        return $node ? $node : $cnode;
     };
 
     my $seen = {};

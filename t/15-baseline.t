@@ -88,4 +88,29 @@ my $steps = $dupes_results->[0]{codeFlows}[0]{threadFlows}[0]{locations};
 is($steps->[-1]{location}{physicalLocation}{region}{startLine}, 8,
     'the code flow stays aligned with the surviving row');
 
+# A result is also matched by place.  Rewriting the baseline's messages stands
+# in for the analysis reporting a different dataflow witness for the same sink
+# (same query, file, line and column): the fingerprint changes, the finding
+# does not.
+{
+    open my $fh, '<', $baseline or die "cannot read $baseline: $!";
+    local $/;
+    my $data = JSON::PP->new->utf8->decode(<$fh>);
+    close $fh;
+    for my $run (@{ $data->{runs} || [] }) {
+        for my $result (@{ $run->{results} || [] }) {
+            $result->{message}{text} =~ s/user input '[^']*'/user input 'a different source'/;
+        }
+    }
+    my $renamed = "$tmp/renamed.sarif";
+    open my $out, '>', $renamed or die "cannot write $renamed: $!";
+    print {$out} JSON::PP->new->utf8->canonical->encode($data);
+    close $out;
+
+    my $same = analyze_sarif('renamed-filtered', 't/fixtures-baseline',
+        '--baseline', $renamed);
+    is(scalar @{ results($same) }, 0,
+        '--baseline matches a finding whose reported witness changed');
+}
+
 done_testing();

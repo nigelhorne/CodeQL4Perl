@@ -244,7 +244,10 @@ same way.
 from that earlier SARIF log, so a pull request job can show just the new
 results. A fingerprint is derived from the query id, file, message and the
 occurrence of that message, never from line or column numbers, so edits above
-a finding do not make it new. It works with every output format, and
+a finding do not make it new. A result is also matched by place (query id,
+file, line and column), so a finding the analysis now reaches from a different
+source, which changes its message and fingerprint but not the sink, is still
+the one the baseline recorded. It works with every output format, and
 `--fail-on-findings` then means "new findings only".
 
 ## What it finds
@@ -613,7 +616,12 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   package named in the source; an unresolved method call is not matched to a
   sub that merely shares its name, and a method's result does not inherit its
   receiver's taint, so an accessor returning user input stored in the object
-  is not followed. Inheritance, `$class->new`, and objects passed inside a
+  is not followed. An unresolved method call on an object whose class is
+  unknown is not assumed to return its arguments when the project defines a
+  sub of that name either: `$cache->get($spec)` is not a pass-through just
+  because some `get` exists, though a library method such as
+  `$file->child($path)`, or a call whose class is named
+  (`Mojo::File->new($path)`), still passes its argument through. Inheritance, `$class->new`, and objects passed inside a
   data structure or stored for a later call are not followed.
 * **Dynamic Perl is out of reach.** Symbolic references, `eval` of computed
   code, tied variables, `AUTOLOAD`, and values passing through a database or
@@ -633,7 +641,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-394 assertions across twenty-nine files: the interpolation scanner, the extractor's
+401 assertions across thirty files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input, multi-argument `system` and a value
@@ -661,9 +669,12 @@ past the limit staying unreported until the limit is raised, a method result
 not inheriting its receiver's taint and a method name not matching an unrelated
 same-named sub, each sanitiser clearing only its own sink kinds as the
 `Assignment` view reports them, `chmod`, `utime` and `printf` reporting only
-their dangerous arguments, SARIF
+their dangerous arguments, an unresolved method call on an unknown receiver not
+passing its argument through when the project defines a sub of that name while
+a library method of a name the project never defines still does, SARIF
 baselines matching findings whose lines moved (including two identical
-findings, with their code flows staying aligned), and the CLI end to end.
+findings, with their code flows staying aligned) and findings whose reported
+dataflow witness changed, and the CLI end to end.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
 extracts 6,153 lines of Perl in about 3 seconds, most of it PPI parsing. It
@@ -698,7 +709,7 @@ normal suite.
 bin/codeql4perl              command line entry point
 lib/CodeQL4Perl.pm           version and overview
 lib/CodeQL4Perl/Schema.pm    table DDL and the query-visible relations
-lib/CodeQL4Perl/Database.pm  database creation, fact insertion, SQL helpers
+lib/CodeQL4Perl/Database.pm  database creation, fact insertion and reading
 lib/CodeQL4Perl/Extractor.pm PPI tree -> facts, sources and sinks
 lib/CodeQL4Perl/Interpolate.pm  string interpolation scanner
 lib/CodeQL4Perl/Taint.pm     taint dataflow

@@ -219,27 +219,25 @@ sub _load {
     my ($self) = @_;
     my $db = $self->{db};
 
-    for my $row (@{ $db->select_all('SELECT id, path FROM files') }) {
+    for my $row (@{ $db->rows('files', [qw(id path)]) }) {
         $self->{file_path}{ $row->{id} } = $row->{path};
     }
 
-    for my $row (@{ $db->select_all('SELECT name, id FROM variables') }) {
+    for my $row (@{ $db->rows('variables', [qw(name id)]) }) {
         $self->{var_names}{ $row->{id} } = $row->{name};
     }
 
     $self->{calls} = {};
-    for my $row (@{ $db->select_all(
-        'SELECT id, name, node, sub, file, package, namespace, is_method,
-                is_builtin, invocant, nargs, assignment, variable, line, col
-         FROM calls') }) {
+    for my $row (@{ $db->rows('calls', [qw(
+        id name node sub file package namespace is_method
+        is_builtin invocant nargs assignment variable line col)]) }) {
         $self->{calls}{ $row->{id} } = { %$row, args => {} };
     }
 
     # `package Foo; use Left qw(run)` makes an unqualified run() in package
     # Foo Left::run; another package in the same file importing run() from a
     # different module is a different name.
-    for my $row (@{ $db->select_all(
-        'SELECT file, package, module, name FROM imports') }) {
+    for my $row (@{ $db->rows('imports', [qw(file package module name)]) }) {
         next unless defined $row->{file};
         next unless defined $row->{name} && length $row->{name};
         next unless defined $row->{module} && length $row->{module};
@@ -249,37 +247,32 @@ sub _load {
             $row->{module} . '::' . $row->{name};
     }
 
-    for my $row (@{ $db->select_all(
-        'SELECT a.id, a.call, a.position, a.node, a.value, a.text, a.sanitized, a.sanitizes,
-                a.source, a.nested_calls, c.sub AS sub
-         FROM call_args a JOIN calls c ON c.id = a.call') }) {
+    for my $row (@{ $db->call_args_with_sub }) {
         my $call = $self->{calls}{ $row->{call} } or next;
         $call->{args}{ $row->{position} } = $row;
         $self->{arg_by_id}{ $row->{id} } = $row;
     }
 
-    for my $row (@{ $db->select_all(
-        'SELECT id, var, line, sub, sanitized, sanitizes, source, nested_calls, value,
-                statement, rhs_node, lhs_handle
-         FROM assignments') }) {
+    for my $row (@{ $db->rows('assignments', [qw(
+        id var line sub sanitized sanitizes source nested_calls value
+        statement rhs_node lhs_handle)]) }) {
         push @{ $self->{assign_by_var}{ $row->{var} } }, $row;
         $self->{assignments}{ $row->{id} } = $row;
     }
 
-    for my $row (@{ $db->select_all(
-        'SELECT node, var, handle FROM var_accesses WHERE node IS NOT NULL') }) {
+    for my $row (@{ $db->rows('var_accesses', [qw(node var handle)],
+        where_not_null => ['node']) }) {
         $self->{var_by_node}{ $row->{node} } = $row->{var};
         $self->{read_handle}{ $row->{node} } = $row->{handle}
             if defined $row->{handle} && length $row->{handle};
     }
 
-    for my $row (@{ $db->select_all(
-        'SELECT owner_kind, owner_id, var, node, kind FROM expr_refs') }) {
+    for my $row (@{ $db->rows('expr_refs', [qw(owner_kind owner_id var node kind)]) }) {
         push @{ $self->{owner_refs}{ $row->{owner_kind} . ':' . $row->{owner_id} }
             }, { var => $row->{var}, node => $row->{node}, kind => $row->{kind} };
     }
 
-    for my $row (@{ $db->select_all('SELECT node, kind, description, var FROM taint_sources') }) {
+    for my $row (@{ $db->rows('taint_sources', [qw(node kind description var)]) }) {
         $self->{source_node}{ $row->{node} } = $row;
         if (defined $row->{var}) {
             my $name = $self->{var_names}{ $row->{var} } // '';
@@ -294,18 +287,17 @@ sub _load {
         }
     }
 
-    $self->{sinks} = $db->select_all(
-        'SELECT id, node, kind, description, arg_index, call, line
-         FROM taint_sinks ORDER BY id');
+    $self->{sinks} = $db->rows('taint_sinks',
+        [qw(id node kind description arg_index call line)], order => 'id');
 
-    for my $row (@{ $db->select_all('SELECT id, sub, sanitized, sanitizes, source, nested_calls
-                                     FROM returns') }) {
+    for my $row (@{ $db->rows('returns',
+        [qw(id sub sanitized sanitizes source nested_calls)]) }) {
         next unless defined $row->{sub};    # a return outside any subroutine
         push @{ $self->{returns_by_sub}{ $row->{sub} } }, $row;
         $self->{return_by_id}{ $row->{id} } = $row;
     }
 
-    for my $row (@{ $db->select_all('SELECT sub, var, name, position, node FROM params') }) {
+    for my $row (@{ $db->rows('params', [qw(sub var name position node)]) }) {
         my $vid = $row->{var};
         next unless defined $vid;
         $self->{param_pos}{ $row->{sub} . ':' . $vid } = $row->{position};
@@ -313,13 +305,13 @@ sub _load {
         $self->{param_node}{ $row->{sub} . ':' . $row->{position} } = $row->{node};
     }
 
-    for my $row (@{ $db->select_all('SELECT var, line FROM sanitized_vars') }) {
+    for my $row (@{ $db->rows('sanitized_vars', [qw(var line)]) }) {
         push @{ $self->{guarded}{ $row->{var} } }, $row->{line};
     }
     $self->{guarded}{$_} = [ sort { $a <=> $b } @{ $self->{guarded}{$_} } ]
         for keys %{ $self->{guarded} || {} };
 
-    for my $row (@{ $db->select_all('SELECT id, name, package, is_method FROM subs') }) {
+    for my $row (@{ $db->rows('subs', [qw(id name package is_method)]) }) {
         $self->{subs}{ $row->{id} } = $row;
         $self->{sub_by_qname}{ (defined $row->{package} ? $row->{package} : 'main')
             . '::' . $row->{name} } = $row->{id}
@@ -877,6 +869,20 @@ sub _call_tainted {
             }
             return (0);
         }
+    }
+
+    # A method call whose receiver class is unknown is not guessed at when the
+    # project defines a sub of that name: passing the argument through would
+    # claim the call returns it, which the definition may well not do
+    # (`$cache->get($spec)` is not Extract::get returning `$spec`).  A class
+    # named in the source (`Mojo::File->new($path)`) is a library call the
+    # project does not define, and a name the project never defines keeps the
+    # conservative pass-through either way, so `$file->child($path)` is still
+    # followed.
+    if ($call->{is_method} && defined $call->{name}
+        && !(defined $call->{namespace} && length $call->{namespace})
+        && @{ $self->{sub_by_name}{ $call->{name} } || [] }) {
+        return (0);
     }
 
     # Otherwise the call passes its arguments through.

@@ -287,12 +287,9 @@ sub cmd_print_schema {
     my $db = CodeQL4Perl::Database->open($dbdir);
     print "Relations in $dbdir\n\n";
     for my $relation (@{ CodeQL4Perl::Schema::relations() }) {
-        my $sth = $db->dbh->prepare("SELECT * FROM $relation LIMIT 0");
-        $sth->execute;
-        my @cols = @{ $sth->{NAME} };
-        $sth->finish;
+        my $cols = $db->columns($relation);
         printf "%-14s %s\n", $relation, CodeQL4Perl::Schema::relation_doc($relation);
-        print  "               columns: " . join(', ', @cols) . "\n\n";
+        print  "               columns: " . join(', ', @$cols) . "\n\n";
     }
     $db->finish;
     return 0;
@@ -311,8 +308,8 @@ sub cmd_print_ast {
     $extractor->extract_file($file, $file);
     $db->commit;
 
-    my $rows = $db->select_all(
-        'SELECT id, parent, kind, name, value, line, col FROM nodes ORDER BY id');
+    my $rows = $db->rows('nodes',
+        [qw(id parent kind name value line col)], order => 'id');
     my %children;
     for my $row (@$rows) {
         push @{ $children{ $row->{parent} // 0 } }, $row;
@@ -418,17 +415,35 @@ sub _load_baseline {
         unless ref $data eq 'HASH' && ref $data->{runs} eq 'ARRAY';
 
     my %fingerprints;
+    my %locations;
     for my $run (@{ $data->{runs} }) {
         next unless ref $run eq 'HASH';
         for my $result (@{ $run->{results} || [] }) {
             next unless ref $result eq 'HASH';
             my $partial = $result->{partialFingerprints};
-            next unless ref $partial eq 'HASH';
-            my $fingerprint = $partial->{'codeql4perl/v1'};
-            $fingerprints{$fingerprint} = 1 if defined $fingerprint;
+            if (ref $partial eq 'HASH') {
+                my $fingerprint = $partial->{'codeql4perl/v1'};
+                $fingerprints{$fingerprint} = 1 if defined $fingerprint;
+            }
+            # The place, and the messages the baseline reported there.  A
+            # result whose dataflow witness has changed since the baseline was
+            # written occupies the same place with a different message; an
+            # identical message there is a duplicate the baseline already
+            # counts by occurrence, so the fingerprint decides it.
+            my $place = $result->{locations} && ref $result->{locations} eq 'ARRAY'
+                ? $result->{locations}[0]{physicalLocation} : undef;
+            next unless ref $place eq 'HASH';
+            my $key = CodeQL4Perl::Output->baseline_location_key(
+                $result->{ruleId},
+                {   file => $place->{artifactLocation}{uri},
+                    line => $place->{region}{startLine},
+                    col  => $place->{region}{startColumn} });
+            next unless defined $key;
+            my $message = $result->{message}{text};
+            $locations{$key}{$message} = 1 if defined $message;
         }
     }
-    return \%fingerprints;
+    return { fingerprints => \%fingerprints, locations => \%locations };
 }
 
 sub _emit {

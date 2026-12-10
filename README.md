@@ -62,11 +62,11 @@ codeql4perl: found 3 Perl file(s) in t/fixtures
 Created CodeQL4Perl database at /tmp/q4p-e2e
   files              3
   lines              142
-  nodes              420
+  nodes              414
   subs               3
-  calls              54
+  calls              52
   strings            47
-  taint_flows        14
+  taint_flows        15
   taint sources      10
   taint sinks        30
 ```
@@ -517,14 +517,14 @@ query that does not select a location, a source and a sink.
 |---|---|
 | `Node` | `kind`, `name`, `value`, `parent`, `file`, `line`, `col`, `end_line`, `end_col` |
 | `Call` | `node`, `name`, `qualified`, `namespace`, `is_method`, `is_builtin`, `nargs`, `invocant`, `package`, `assignment`, `variable`, `sub`, `file`, `line`, `col`, `arg0`, `arg1`, `arg2` |
-| `CallArgument` | `node`, `call`, `position`, `text`, `value`, `call_name`, `sub`, `file`, `line` |
-| `Variable` | `name`, `sigil`, `base`, `scope`, `scope_kind`, `kind`, `package`, `entity`, `file`, `line`, `accesses` |
+| `CallArgument` | `node`, `call`, `position`, `text`, `value`, `call_name`, `call_qualified`, `sub`, `file`, `line`, `col` |
+| `Variable` | `name`, `sigil`, `base`, `scope`, `kind`, `package`, `file`, `line`, `scope_kind`, `accesses` |
 | `VarAccess` | `var`, `name`, `mode`, `handle`, `sub`, `file`, `line`, `col`, `node` |
 | `Assignment` | `var`, `name`, `op`, `lhs_node`, `lhs_handle`, `rhs_node`, `value`, `sanitized`, `sanitizes`, `sub`, `file`, `line`, `statement` |
 | `StringLiteral` | `node`, `quote`, `value`, `interpolates`, `file`, `line` |
 | `Interpolation` | `string`, `var`, `name`, `handle`, `offset`, `file`, `line`, `col`, `node` |
 | `Sub` | `node`, `name`, `package`, `prototype`, `anonymous`, `is_method`, `nparams`, `body`, `file`, `line`, `col` |
-| `Param` | `sub`, `name`, `position`, `line`, `node` |
+| `Param` | `sub`, `name`, `position`, `line`, `node`, `sub_name` |
 | `PackageDecl` | `name`, `file`, `line`, `node` |
 | `Include` | `type`, `module`, `version`, `file`, `line`, `node` |
 | `Import` | `module`, `name`, `package`, `file`, `line`, `node` |
@@ -532,8 +532,8 @@ query that does not select a location, a source and a sink.
 | `Literal` | `kind`, `value`, `file`, `line`, `node` |
 | `TaintSource` | `node`, `kind`, `description`, `var`, `file`, `line` |
 | `TaintSink` | `node`, `kind`, `description`, `arg_index`, `call`, `file`, `line` |
-| `TaintFlow` | `kind`, `via`, `call`, `source`, `sink`, `source_node`, `sink_node`, `source_file`, `sink_file`, `nsteps` |
-| `TaintPathStep` | `flow`, `position`, `node`, `kind`, `description`, `node_kind`, `file`, `line`, `col` |
+| `TaintFlow` | `kind`, `via`, `call`, `source`, `sink`, `source_node`, `sink_node`, `source_file`, `sink_file`, `source_line`, `sink_line`, `nsteps` |
+| `TaintPathStep` | `flow`, `position`, `node`, `kind`, `description`, `node_kind`, `file`, `line`, `col`, `end_line`, `end_col` |
 | `SanitizedVar` | `var`, `name`, `reason`, `file`, `line`, `node` |
 | `ExprRef` | `owner_kind`, `owner_id`, `var`, `node`, `name` |
 | `File` | `path`, `lines`, `bytes` |
@@ -643,7 +643,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-406 assertions across thirty files: the interpolation scanner, the extractor's
+412 assertions across thirty-one files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input, multi-argument `system`, a value
@@ -678,14 +678,18 @@ passing its argument through when the project defines a sub of that name while
 a library method of a name the project never defines still does, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned) and findings whose reported
-dataflow witness changed, and the CLI end to end.
+dataflow witness changed, the CLI end to end, and the self-scan paragraph in
+this README against a real scan of `lib/` (its line count, findings and their
+locations).
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,153 lines of Perl in about 3 seconds, most of it PPI parsing. It
-reports three findings, all expected rather than bugs: the `-o` output path
-passed to `open` by `_emit` (`CodeQL4Perl/CLI.pm:437`), a baseline log named on
-the command line (`CLI.pm:410`), and a query file taken from `@argv`
-(`CodeQL4Perl/QL.pm:212`). Every one is a file the tool is asked to read or
+extracts 6,555 lines of Perl in about 4 seconds, most of it PPI parsing. It
+reports three findings, all expected rather than bugs: a baseline log named on
+the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
+`open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`
+(`CodeQL4Perl/QL.pm:212`). An analysis against the checked-in
+`.github/codeql4perl-baseline.sarif` reports none, because that file lists
+these three. Every one is a file the tool is asked to read or
 write by the person running it, not a value from a remote request. The SQL
 prepared in `CodeQL4Perl/Engine.pm:50` is not reported: it is assembled from
 relation, variable and column names checked against the schema plus `?`

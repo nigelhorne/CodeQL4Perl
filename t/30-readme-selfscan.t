@@ -220,4 +220,46 @@ is_deeply(\%readme_queries, \%query_meta,
             . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
     } sort keys %query_meta));
 
+# The website's Queries page copies the table in HTML.  Compare it with the
+# same query pack, so the site cannot go stale either.
+
+my $queries_page = do {
+    open my $sfh, '<', 'website/html/queries.html'
+        or die "cannot read website/html/queries.html: $!\n";
+    local $/;
+    <$sfh>;
+};
+my ($site_table) = $queries_page
+    =~ /(<table>\s*<caption>Pack\b.*?<\/table>)/s;
+ok($site_table, 'the website Queries page has the query table');
+
+my %site_queries;
+for my $row (($site_table // '') =~ /<tr>(.*?)<\/tr>/gs) {
+    my @cell = $row =~ /<td>(.*?)<\/td>/gs;
+    next unless @cell >= 4;
+    my ($id_cell, undef, $cwe_cell, $sev_cell) = @cell;
+    my ($id) = $id_cell =~ /<code>([^<]+)<\/code>/;
+    next unless defined $id;
+    for ($cwe_cell, $sev_cell) {
+        s/<[^>]+>//g;
+        s/&\w+;//g;
+        s/^\s+|\s+$//g;
+    }
+    $site_queries{$id} = {
+        severity => $sev_cell eq '' ? undef : $sev_cell,
+        cwe      => [ sort { $a <=> $b } ($cwe_cell =~ /(\d+)/g) ],
+    };
+}
+
+is_deeply([ sort keys %site_queries ], [ sort @query_ids ],
+    'website query table lists every query in the pack')
+    or diag('the query pack has: ' . join(', ', sort @query_ids));
+
+is_deeply(\%site_queries, \%query_meta,
+    'website query table ids, CWE numbers and severities match the pack')
+    or diag('the query pack has: ' . join('\n', map {
+        "  $_ -> severity " . ($query_meta{$_}{severity} // '-') . ', CWE '
+            . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
+    } sort keys %query_meta));
+
 done_testing();

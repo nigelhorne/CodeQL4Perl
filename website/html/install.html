@@ -147,7 +147,7 @@ make clean   # remove the demo database and results.sarif</code></pre>
 <h2>Tests</h2>
 <pre><code>prove -Ilib t</code></pre>
 <p>
-	424 assertions across thirty-one test files: the interpolation scanner,
+	427 assertions across thirty-one test files: the interpolation scanner,
 	the extractor's facts, the taint analysis and every query against a
 	vulnerable fixture (all expected findings, and no findings for safe patterns
 	such as <code>quotemeta</code>, bound SQL parameters, validated input,
@@ -165,8 +165,8 @@ make clean   # remove the demo database and results.sarif</code></pre>
 	<code>lib/</code> (its line count, findings and their locations), the sample
 	<code>database create</code> and <code>database analyze</code> output, the
 	relations table against <code>database print-schema</code>, and the query
-	table against the ids, CWE tags and severities in
-	<code>ql/perl/security/</code>.
+	tables in the README and on the <a href="queries.html">Queries page</a>
+	against the ids, CWE tags and severities in <code>ql/perl/security/</code>.
 </p>
 <p>
 	The suite runs on Perl 5.38, 5.42 and 5.44 in CI, followed by a

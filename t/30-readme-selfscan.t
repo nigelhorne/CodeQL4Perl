@@ -20,6 +20,15 @@ chdir $root or die "chdir $root: $!";
 my $perl   = $^X;
 my $script = File::Spec->catfile('bin', 'codeql4perl');
 
+sub slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "cannot read $path: $!\n";
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text;
+}
+
 sub cli {
     my @args = @_;
     my $cmd = join ' ', map { "'$_'" } ($perl, '-Ilib', $script, @args);
@@ -45,9 +54,7 @@ for my $line (split /\n/, $report) {
 }
 @found = sort @found;
 
-open my $fh, '<', 'README.md' or die "cannot read README.md: $!\n";
-my $readme = do { local $/; <$fh> };
-close $fh;
+my $readme = slurp('README.md');
 
 my ($para) = $readme =~ /(Runs on its own source.*?)(?=\n\n)/s;
 ok($para, 'the README describes a self-scan of lib/');
@@ -62,13 +69,16 @@ my %WORD = (
     no => 0, zero => 0,
     one => 1, two => 2, three => 3, four => 4, five => 5,
     six => 6, seven => 7, eight => 8, nine => 9, ten => 10,
+    eleven => 11, twelve => 12,
 );
+
+sub word_count {
+    my ($text) = @_;
+    return undef unless defined $text;
+    return $text =~ /^\d+$/ ? $text : $WORD{ lc $text };
+}
 my ($count_text) = ($para // '') =~ /reports (\w+) findings/;
-my $stated_count
-    = defined $count_text && $count_text =~ /^\d+$/ ? $count_text
-    : defined $count_text                          ? $WORD{ lc $count_text }
-    :                                                undef;
-is($stated_count // 'none', scalar @found,
+is(word_count($count_text) // 'none', scalar @found,
     'README finding count matches the scan');
 
 # The findings sentence names each location: "... (`CodeQL4Perl/CLI.pm:407`),
@@ -174,18 +184,18 @@ is_deeply(\%readme_columns, \%schema_columns,
 # is prose and is not checked.
 
 my (%query_meta, @query_ids);
+my $finding_query_count = 0;
 for my $file (sort glob('ql/perl/security/*.ql')) {
-    open my $ql_fh, '<', $file or die "cannot read $file: $!\n";
-    my $text = do { local $/; <$ql_fh> };
-    close $ql_fh;
-
-    my ($doc) = $text =~ /^(.*?\*\/)/s;
+    my ($doc) = slurp($file) =~ /^(.*?\*\/)/s;
     my ($id)  = ($doc // '') =~ /^\s*\*\s*\@id\s+(\S+)/m;
     next unless defined $id;
     my ($severity) = ($doc // '') =~ /^\s*\*\s*\@problem\.severity\s+(\S+)/m;
+    my ($kind)     = ($doc // '') =~ /^\s*\*\s*\@kind\s+(\S+)/m;
     my @cwe = sort { $a <=> $b }
         ($doc // '') =~ /external\/cwe\/cwe-(\d+)/g;
 
+    # One file per query, so @query_ids is also the file count.
+    $finding_query_count++ unless ($kind // 'problem') eq 'metric';
     push @query_ids, $id;
     $query_meta{$id} = { severity => $severity, cwe => \@cwe };
 }
@@ -194,41 +204,39 @@ ok(scalar @query_ids, 'the query pack has QLDoc ids');
 my ($finds) = $readme =~ /(## What it finds.*?)(?=\n### )/s;
 ok($finds, 'the README has a What it finds table');
 
+# Both tables carry the same facts, so one comparison covers each.
+sub is_pack_table {
+    my ($name, $table) = @_;
+    is_deeply([ sort keys %$table ], [ sort @query_ids ],
+        "$name lists every query in the pack")
+        or diag('the query pack has: ' . join(', ', sort @query_ids));
+    is_deeply($table, \%query_meta,
+        "$name ids, CWE numbers and severities match the pack")
+        or diag('the query pack has: ' . join('\n', map {
+            "  $_ -> severity " . ($query_meta{$_}{severity} // '-') . ', CWE '
+                . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
+        } sort keys %query_meta));
+}
+
 my %readme_queries;
 for my $row (split /\n/, $finds // '') {
-    my ($id) = $row =~ /^\|\s*`([^`]+)`\s*\|/;
-    next unless defined $id;
     my @cell = split /\s*\|\s*/, $row;
-    my $cwe  = $cell[3] // '';
-    my $sev  = $cell[4] // '';
-    my @cwe;
-    @cwe = $cwe =~ /(\d+)/g unless $cwe =~ /^\s*-\s*$/;
+    my ($id) = ($cell[1] // '') =~ /^`([^`]+)`$/;
+    next unless defined $id;
+    my $cwe = $cell[3] // '';
+    my $sev = $cell[4] // '';
     $readme_queries{$id} = {
-        severity => $sev =~ /^\s*-\s*$/ ? undef : $sev,
-        cwe      => [ sort { $a <=> $b } @cwe ],
+        severity => $sev eq '-' ? undef : $sev,
+        cwe      => [ sort { $a <=> $b } ($cwe eq '-' ? () : $cwe =~ /(\d+)/g) ],
     };
 }
 
-is_deeply([ sort keys %readme_queries ], [ sort @query_ids ],
-    'README query table lists every query in the pack')
-    or diag('the query pack has: ' . join(', ', sort @query_ids));
-
-is_deeply(\%readme_queries, \%query_meta,
-    'README query table ids, CWE numbers and severities match the pack')
-    or diag('the query pack has: ' . join('\n', map {
-        "  $_ -> severity " . ($query_meta{$_}{severity} // '-') . ', CWE '
-            . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
-    } sort keys %query_meta));
+is_pack_table('README query table', \%readme_queries);
 
 # The website's Queries page copies the table in HTML.  Compare it with the
 # same query pack, so the site cannot go stale either.
 
-my $queries_page = do {
-    open my $sfh, '<', 'website/html/queries.html'
-        or die "cannot read website/html/queries.html: $!\n";
-    local $/;
-    <$sfh>;
-};
+my $queries_page = slurp('website/html/queries.html');
 my ($site_table) = $queries_page
     =~ /(<table>\s*<caption>Pack\b.*?<\/table>)/s;
 ok($site_table, 'the website Queries page has the query table');
@@ -237,29 +245,49 @@ my %site_queries;
 for my $row (($site_table // '') =~ /<tr>(.*?)<\/tr>/gs) {
     my @cell = $row =~ /<td>(.*?)<\/td>/gs;
     next unless @cell >= 4;
-    my ($id_cell, undef, $cwe_cell, $sev_cell) = @cell;
+    my ($id_cell, undef, $cwe, $sev) = @cell;
     my ($id) = $id_cell =~ /<code>([^<]+)<\/code>/;
     next unless defined $id;
-    for ($cwe_cell, $sev_cell) {
+    for ($cwe, $sev) {
         s/<[^>]+>//g;
-        s/&\w+;//g;
+        s/&\w+;//g;    # &ndash; stands for "no CWE" or "no severity"
         s/^\s+|\s+$//g;
     }
     $site_queries{$id} = {
-        severity => $sev_cell eq '' ? undef : $sev_cell,
-        cwe      => [ sort { $a <=> $b } ($cwe_cell =~ /(\d+)/g) ],
+        severity => $sev eq '' ? undef : $sev,
+        cwe      => [ sort { $a <=> $b } ($cwe =~ /(\d+)/g) ],
     };
 }
 
-is_deeply([ sort keys %site_queries ], [ sort @query_ids ],
-    'website query table lists every query in the pack')
-    or diag('the query pack has: ' . join(', ', sort @query_ids));
+is_pack_table('website query table', \%site_queries);
 
-is_deeply(\%site_queries, \%query_meta,
-    'website query table ids, CWE numbers and severities match the pack')
-    or diag('the query pack has: ' . join('\n', map {
-        "  $_ -> severity " . ($query_meta{$_}{severity} // '-') . ', CWE '
-            . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
-    } sort keys %query_meta));
+# --- query counts -------------------------------------------------------
+# Each file in the pack is one query, and only the metric query is not a
+# security finding.  The tool's summary line counts both: "... from 11
+# query/queries. 10 of 10 security queries reported findings."  The README's
+# introduction says "a security query pack of ten queries", and the website's
+# Queries page caption gives both figures.
+
+my $query_file_count = scalar @query_ids;
+my ($tool_total)    = $fixture_report =~ /from (\d+) query\/queries/;
+my ($tool_security) = $fixture_report =~ /\d+ of (\d+) security queries reported findings/;
+
+is_deeply([ $tool_total // -1, $tool_security // -1 ],
+    [ $query_file_count, $finding_query_count ],
+    'database analyze counts agree with the query pack')
+    or diag("the pack has $query_file_count query files, $finding_query_count of them findings");
+
+my ($readme_pack) = $readme =~ /security query pack of (\w+) queries/;
+is(word_count($readme_pack) // -1, $finding_query_count,
+    'README security query count matches the pack');
+
+my ($caption_files, $caption_findings);
+if ($queries_page =~ /<caption>Pack <code>codeql4perl\/perl-security<\/code>,\s*(\w+)\s+query\s+files,\s*(\w+)\s+of\s+them\s+security\s+findings/) {
+    ($caption_files, $caption_findings) = ($1, $2);
+}
+is_deeply([ word_count($caption_files) // -1, word_count($caption_findings) // -1 ],
+    [ $query_file_count, $finding_query_count ],
+    'website Queries page caption counts match the pack')
+    or diag('the caption should read: eleven query files, ten of them security findings');
 
 done_testing();

@@ -323,7 +323,8 @@ The extractor walks the PPI parse tree and writes facts:
   would be dangerous.
 * **`expr_refs`** - which variables an expression references, and where: the
   exact node of each read, including the interpolation node for variables
-  inside strings.
+  inside strings. A read inside a subscript is tagged `subscript`: it chose
+  which slot the expression reads, and is not part of its value.
 
 `bin/codeql4perl database print-ast <file>` shows the tree the extractor
 builds; `database print-schema <db>` lists the relations and their columns.
@@ -581,8 +582,9 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   is no CFG, so branches and loops are approximated.
 * **Container slots are matched textually, not evaluated.** Taint is attached
   to the subscript chain as written, so `$h{file}` taints reads of
-  `$h{file}` and a read of the whole `$h` sees any slot. Two spellings of the
-  same element do not line up: `$h{'file'}`, `$h{ file }` and `$h->{file}` are
+  `$h{file}` and a read of the whole `$h` sees any slot. A key is not part of
+  the value: `$h{$k}` is tainted by what was stored there, never by `$k`.
+  Two spellings of the same element do not line up: `$h{'file'}`, `$h{ file }` and `$h->{file}` are
   different slots from `$h{file}`, and a flow between them is not reported.
   Keys are not evaluated either: `$h{$k}` is tracked as the literal chain
   `{$k}`, so a value stored through a computed key is not followed to a read
@@ -641,11 +643,13 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-401 assertions across thirty files: the interpolation scanner, the extractor's
+406 assertions across thirty files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
-bound SQL parameters, validated input, multi-argument `system` and a value
-kept in the hash slot it was stored in), the
+bound SQL parameters, validated input, multi-argument `system`, a value
+kept in the hash slot it was stored in, a tainted subscript key not
+tainting the value it selects, and a value read through a tainted container
+(`$ENV{...}`, `$ARGV[0]`) still tainting), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in

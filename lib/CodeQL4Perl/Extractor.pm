@@ -1090,8 +1090,12 @@ sub _region {
         if ($el->isa('PPI::Token::Symbol')) {
             my ($handle, $next_i, $inner_refs) = $self->_consume_chain(\@els, $i, $node, $ctx);
             my ($vnode, $vid) = $self->_var_ref($el, $node, $ctx, $handle, 'read');
+            # A subscript holds the key of the read, not its value:
+            # `$models->{accelerated}{$key}` returns the stored entry, so the
+            # taint of `$key` does not reach it.  The reads inside the
+            # subscript are kept, tagged, so a query can still see them.
             push @{ $info->{refs} }, { var => $vid, node => $vnode, kind => 'variable' },
-                @{ $inner_refs || [] };
+                map { { %$_, kind => 'subscript' } } @{ $inner_refs || [] };
             $info->{value} //= $vnode;
             $self->_record_source_var($vid, $vnode, $el, $ctx);
             $i = $next_i;

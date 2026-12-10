@@ -186,10 +186,11 @@
 		<strong>Hash and array slots are tracked separately.</strong> Taint stored
 		in <code>$h{path}</code> reaches a read of <code>$h{path}</code> but not
 		<code>$h{sql}</code>. Reading the container as a whole (passing
-		<code>%h</code> to a sink) still sees the taint inside it. This is why
-		SQL assembled from schema-checked identifiers and bound values is not
-		reported just because the query object also holds the path of the file it
-		was read from.
+		<code>%h</code> to a sink) still sees the taint inside it. A key is not
+		part of the value: <code>$h{$k}</code> is tainted by what was stored
+		there, never by <code>$k</code>. This is why SQL assembled from
+		schema-checked identifiers and bound values is not reported just because
+		the query object also holds the path of the file it was read from.
 	</li>
 </ul>
 
@@ -285,7 +286,7 @@ vulnerable/pipeline.pl:20  qx() is a CommandInjection sink          (sink)</code
 		</tr>
 		<tr>
 			<td>Container slots</td>
-			<td>The subscript chain as written; a read of the whole container sees every slot.</td>
+			<td>The subscript chain as written; a read of the whole container sees every slot, and a key's taint does not reach the value it selects.</td>
 			<td>
 				<code>$h{'file'}</code>, <code>$h{ file }</code> and
 				<code>$h-&gt;{file}</code> are different slots from

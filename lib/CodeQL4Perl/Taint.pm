@@ -790,6 +790,9 @@ sub _owner {
 
     for my $ref (@{ $self->{owner_refs}{$key} || [] }) {
         next if defined $ref->{node} && $invocant{ $ref->{node} };
+        # A key chooses which slot is read; it is not part of the value, so
+        # its taint does not taint the value the slot holds.
+        next if ($ref->{kind} // '') eq 'subscript';
         my $vid  = $ref->{var};
         my $slot = defined $ref->{node} ? $self->{read_handle}{ $ref->{node} } : undef;
         my ($tainted, $witness, $via, $path, $inner) =

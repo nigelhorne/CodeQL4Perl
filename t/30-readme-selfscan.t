@@ -8,9 +8,10 @@ use File::Spec;
 use FindBin ();
 
 # The README describes what a scan of lib/ reports: the line count and every
-# finding with its location.  This test runs that scan and compares the
-# result with the README, so a change in lib/ cannot leave the description
-# stale.
+# finding with its location.  It also shows sample database create and
+# database analyze output for t/fixtures, and a table of the relations a
+# query can use.  This test runs those commands and compares the result with
+# the README, so a change in lib/ cannot leave the description stale.
 
 my $root = File::Spec->rel2abs(
     File::Spec->catdir($FindBin::Bin, File::Spec->updir));
@@ -85,5 +86,138 @@ is_deeply(\@stated, \@found,
     or diag("Update the self-scan paragraph in README.md to:\n"
         . "  lines: $lines\n"
         . join('', map { "  $_\n" } @found));
+
+# --- the sample database create block -----------------------------------
+# The block shows the output of a scan of t/fixtures, so run that scan and
+# compare every line with it.  The "Created ... at" line names a temporary
+# path, so only its shape is compared.
+
+my $fixture_db = "$tmp/fixture-db";
+my ($fixture_created, $fixture_create_status)
+    = cli('database', 'create', $fixture_db, '--source-root', 't/fixtures');
+is($fixture_create_status, 0, 'scanning t/fixtures succeeds');
+
+my ($create_sample)
+    = $readme =~ /`database create` prints what it extracted:\s*\n\s*```\n(.*?)```/s;
+ok(defined $create_sample, 'the README shows database create output');
+
+my %create_lines = map { $_ => 1 } split /\n/, $fixture_created;
+my $create_path_line
+    = grep { /^Created CodeQL4Perl database at \S+$/ } keys %create_lines;
+my @create_drift;
+for my $line (split /\n/, $create_sample // '') {
+    next if $line eq '';
+    if ($line =~ /^Created CodeQL4Perl database at /) {
+        push @create_drift, $line unless $create_path_line;
+        next;
+    }
+    push @create_drift, $line unless $create_lines{$line};
+}
+is_deeply(\@create_drift, [], 'README database create sample matches the scan')
+    or diag("The scan of t/fixtures printed:\n$fixture_created");
+
+# --- the sample database analyze block ----------------------------------
+# The block elides lines with "..."; every other line must appear exactly in
+# the real output, so a changed count, message or summary fails here.
+
+my ($fixture_report) = cli('database', 'analyze', $fixture_db);
+my %report_lines = map { $_ => 1 } split /\n/, $fixture_report;
+
+my ($analyze_sample)
+    = $readme =~ /followed by one line per finding:\s*\n\s*```\n(.*?)```/s;
+ok(defined $analyze_sample, 'the README shows database analyze output');
+
+my @analyze_drift;
+for my $line (split /\n/, $analyze_sample // '') {
+    next if $line eq '' || $line =~ /^\s*\.\.\.\s*$/;
+    push @analyze_drift, $line unless $report_lines{$line};
+}
+is_deeply(\@analyze_drift, [],
+    'README database analyze sample matches the scan')
+    or diag("The scan of t/fixtures printed:\n$fixture_report");
+
+# --- the relations table ------------------------------------------------
+# Every relation print-schema lists must have a row, and every row must list
+# the relation's columns in schema order, apart from id and entity, which the
+# README leaves out.
+
+my ($schema_text) = cli('database', 'print-schema', $db);
+my %schema_columns;
+while ($schema_text =~ /^(\w+)\s{2,}\S.*\n\s+columns:\s*(.+)$/mg) {
+    my ($relation, $columns) = ($1, $2);
+    my @columns = grep { $_ ne 'id' && $_ ne 'entity' }
+        split /\s*,\s*/, $columns;
+    $schema_columns{$relation} = \@columns;
+}
+
+my ($relations) = $readme =~ /(#### Relations available to queries.*?)(?=\n### )/s;
+ok($relations, 'the README has a relations table');
+
+my (%readme_columns, @readme_relations);
+while (($relations // '') =~ /^\| `(\w+)` \| (.*?) \|$/mg) {
+    my ($relation, $cell) = ($1, $2);
+    push @readme_relations, $relation;
+    $readme_columns{$relation} = [ $cell =~ /`(\w+)`/g ];
+}
+
+is_deeply([ sort @readme_relations ], [ sort keys %schema_columns ],
+    'README relations table lists every relation print-schema shows')
+    or diag('print-schema shows: ' . join(', ', sort keys %schema_columns));
+
+is_deeply(\%readme_columns, \%schema_columns,
+    'README relations table columns match print-schema')
+    or diag("print-schema reported:\n$schema_text");
+
+# --- the "What it finds" query table ------------------------------------
+# The table lists each query's id, CWE numbers and severity.  Read the QLDoc
+# metadata from the query pack and compare it row by row; the Detects column
+# is prose and is not checked.
+
+my (%query_meta, @query_ids);
+for my $file (sort glob('ql/perl/security/*.ql')) {
+    open my $ql_fh, '<', $file or die "cannot read $file: $!\n";
+    my $text = do { local $/; <$ql_fh> };
+    close $ql_fh;
+
+    my ($doc) = $text =~ /^(.*?\*\/)/s;
+    my ($id)  = ($doc // '') =~ /^\s*\*\s*\@id\s+(\S+)/m;
+    next unless defined $id;
+    my ($severity) = ($doc // '') =~ /^\s*\*\s*\@problem\.severity\s+(\S+)/m;
+    my @cwe = sort { $a <=> $b }
+        ($doc // '') =~ /external\/cwe\/cwe-(\d+)/g;
+
+    push @query_ids, $id;
+    $query_meta{$id} = { severity => $severity, cwe => \@cwe };
+}
+ok(scalar @query_ids, 'the query pack has QLDoc ids');
+
+my ($finds) = $readme =~ /(## What it finds.*?)(?=\n### )/s;
+ok($finds, 'the README has a What it finds table');
+
+my %readme_queries;
+for my $row (split /\n/, $finds // '') {
+    my ($id) = $row =~ /^\|\s*`([^`]+)`\s*\|/;
+    next unless defined $id;
+    my @cell = split /\s*\|\s*/, $row;
+    my $cwe  = $cell[3] // '';
+    my $sev  = $cell[4] // '';
+    my @cwe;
+    @cwe = $cwe =~ /(\d+)/g unless $cwe =~ /^\s*-\s*$/;
+    $readme_queries{$id} = {
+        severity => $sev =~ /^\s*-\s*$/ ? undef : $sev,
+        cwe      => [ sort { $a <=> $b } @cwe ],
+    };
+}
+
+is_deeply([ sort keys %readme_queries ], [ sort @query_ids ],
+    'README query table lists every query in the pack')
+    or diag('the query pack has: ' . join(', ', sort @query_ids));
+
+is_deeply(\%readme_queries, \%query_meta,
+    'README query table ids, CWE numbers and severities match the pack')
+    or diag('the query pack has: ' . join('\n', map {
+        "  $_ -> severity " . ($query_meta{$_}{severity} // '-') . ', CWE '
+            . (@{ $query_meta{$_}{cwe} } ? join('/', @{ $query_meta{$_}{cwe} }) : '-')
+    } sort keys %query_meta));
 
 done_testing();

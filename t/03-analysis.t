@@ -138,6 +138,37 @@ ok($step_kinds{interpolation}, 'paths record the string interpolation');
 ok($step_kinds{parameter}, 'interprocedural paths record the parameter binding');
 ok($step_kinds{argument}, 'paths record the call argument');
 
+# A flow that leaves a subroutine through return records a return step at the
+# return statement, between the assignment that carries the value and the
+# call that takes it back out.
+my $ret_tmp = File::Temp->newdir(CLEANUP => 1);
+my $ret_db = CodeQL4Perl::Database->create("$ret_tmp", overwrite => 1);
+my $ret_ex = CodeQL4Perl::Extractor->new(db => $ret_db);
+$ret_db->begin;
+$ret_ex->extract_source('return.pl', <<'END');
+use CGI;
+my $q = CGI->new;
+sub fetch { my $v = $q->param('x'); return $v; }
+system(fetch());
+END
+$ret_db->commit;
+CodeQL4Perl::Taint->new(db => $ret_db)->run;
+
+my ($ret_flow) = @{ $ret_db->select_all('SELECT id FROM taint_flows') };
+ok($ret_flow, 'a flow through a subroutine return is recorded');
+
+my $ret_steps = $ret_db->select_all(
+    'SELECT position, node, kind, description FROM taint_steps WHERE flow = ? ORDER BY position',
+    $ret_flow ? $ret_flow->{id} : -1);
+my ($ret_step) = grep { $_->{kind} eq 'return' } @$ret_steps;
+my ($ret_stmt) = @{ $ret_db->select_all(
+    'SELECT node FROM returns WHERE sub IS NOT NULL') };
+is($ret_step && $ret_step->{node}, $ret_stmt && $ret_stmt->{node},
+    'the return step is at the return statement');
+is($ret_step && $ret_step->{description}, 'returned from fetch()',
+    'the return step describes the return');
+$ret_db->finish;
+
 # The analysis records which variable carried the taint.
 my $via = $db->select_all(
     "SELECT DISTINCT via FROM taint_flows ORDER BY via");

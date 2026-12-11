@@ -61,8 +61,11 @@ from Call c
 where c.name in ("system", "exec", "qx")
 select c, "shell invocation via " + c.name + "() in " + file(c) + " at line " + line(c)</code></pre>
 <pre><code>$ bin/codeql4perl query run t/queries/ShellCalls.ql -d perl-db
-example/shell-calls (note) - Shell invocations
-vulnerable/app.pl:13:1: note: shell invocation via system() in vulnerable/app.pl at line 13 [example/shell-calls]</code></pre>
+example/shell-calls (note) - Shell invocations (11 findings)
+  Lists every place a shell command can be started.
+...
+vulnerable/app.pl:13:1: note: shell invocation via system() in vulnerable/app.pl at line 13 [example/shell-calls]
+...</code></pre>
 
 <h2>Syntax</h2>
 <pre><code>from   Type var [, Type var]...    bind variables to relations
@@ -157,11 +160,11 @@ bin/codeql4perl query list --search-path ql</code></pre>
 		</tr>
 		<tr>
 			<td><code>CallArgument</code></td>
-			<td><code>node</code>, <code>call</code>, <code>position</code>, <code>text</code>, <code>value</code>, <code>call_name</code>, <code>sub</code>, <code>file</code>, <code>line</code></td>
+			<td><code>node</code>, <code>call</code>, <code>position</code>, <code>text</code>, <code>value</code>, <code>call_name</code>, <code>call_qualified</code>, <code>sub</code>, <code>file</code>, <code>line</code>, <code>col</code></td>
 		</tr>
 		<tr>
 			<td><code>Variable</code></td>
-			<td><code>name</code>, <code>sigil</code>, <code>base</code>, <code>scope</code>, <code>scope_kind</code>, <code>kind</code>, <code>package</code>, <code>entity</code>, <code>file</code>, <code>line</code>, <code>accesses</code></td>
+			<td><code>name</code>, <code>sigil</code>, <code>base</code>, <code>scope</code>, <code>kind</code>, <code>package</code>, <code>file</code>, <code>line</code>, <code>scope_kind</code>, <code>accesses</code></td>
 		</tr>
 		<tr>
 			<td><code>VarAccess</code></td>
@@ -185,7 +188,7 @@ bin/codeql4perl query list --search-path ql</code></pre>
 		</tr>
 		<tr>
 			<td><code>Param</code></td>
-			<td><code>sub</code>, <code>name</code>, <code>position</code>, <code>line</code>, <code>node</code></td>
+			<td><code>sub</code>, <code>name</code>, <code>position</code>, <code>line</code>, <code>node</code>, <code>sub_name</code></td>
 		</tr>
 		<tr>
 			<td><code>PackageDecl</code></td>
@@ -217,11 +220,11 @@ bin/codeql4perl query list --search-path ql</code></pre>
 		</tr>
 		<tr>
 			<td><code>TaintFlow</code></td>
-			<td><code>kind</code>, <code>via</code>, <code>call</code>, <code>source</code>, <code>sink</code>, <code>source_node</code>, <code>sink_node</code>, <code>source_file</code>, <code>sink_file</code>, <code>nsteps</code></td>
+			<td><code>kind</code>, <code>via</code>, <code>call</code>, <code>source</code>, <code>sink</code>, <code>source_node</code>, <code>sink_node</code>, <code>source_file</code>, <code>sink_file</code>, <code>source_line</code>, <code>sink_line</code>, <code>nsteps</code></td>
 		</tr>
 		<tr>
 			<td><code>TaintPathStep</code></td>
-			<td><code>flow</code>, <code>position</code>, <code>node</code>, <code>kind</code>, <code>description</code>, <code>node_kind</code>, <code>file</code>, <code>line</code>, <code>col</code></td>
+			<td><code>flow</code>, <code>position</code>, <code>node</code>, <code>kind</code>, <code>description</code>, <code>node_kind</code>, <code>file</code>, <code>line</code>, <code>col</code>, <code>end_line</code>, <code>end_col</code></td>
 		</tr>
 		<tr>
 			<td><code>SanitizedVar</code></td>

@@ -146,6 +146,27 @@ is_deeply(\@analyze_drift, [],
     'README database analyze sample matches the scan')
     or diag("The scan of t/fixtures printed:\n$fixture_report");
 
+# The website's index page shows the same sample output, with some of the
+# counter lines and a fixed demo path.  Compare every line it shows with the
+# real run; the demo path is compared by shape only.
+
+my $index_page = slurp('website/html/index.html');
+my ($index_sample) = $index_page
+    =~ /<code>database create<\/code> says what it extracted.*?<pre><code>(.*?)<\/code><\/pre>/s;
+ok(defined $index_sample, 'the website index page shows database create output');
+
+my @index_drift;
+for my $line (split /\n/, $index_sample // '') {
+    next if $line eq '';
+    if ($line =~ /^Created CodeQL4Perl database at /) {
+        push @index_drift, $line unless $create_path_line;
+        next;
+    }
+    push @index_drift, $line unless $create_lines{$line} || $report_lines{$line};
+}
+is_deeply(\@index_drift, [], 'website index sample matches the scan')
+    or diag("The scan of t/fixtures printed:\n$fixture_created");
+
 # --- the relations table ------------------------------------------------
 # Every relation print-schema lists must have a row, and every row must list
 # the relation's columns in schema order, apart from id and entity, which the
@@ -177,6 +198,48 @@ is_deeply([ sort @readme_relations ], [ sort keys %schema_columns ],
 is_deeply(\%readme_columns, \%schema_columns,
     'README relations table columns match print-schema')
     or diag("print-schema reported:\n$schema_text");
+
+# The query-language page copies the same relations table.  Check its rows
+# against print-schema as well, with id and entity left out as above.
+
+my $ql_page = slurp('website/html/ql.html');
+my ($ql_table) = $ql_page =~ /<h2>Relations<\/h2>.*?(<table>.*?<\/table>)/s;
+ok($ql_table, 'the website query-language page has a relations table');
+
+my (%ql_columns, @ql_relations);
+while (($ql_table // '') =~ /<td><code>(\w+)<\/code><\/td>\s*<td>(.*?)<\/td>/gs) {
+    my ($relation, $cell) = ($1, $2);
+    push @ql_relations, $relation;
+    $ql_columns{$relation} = [ $cell =~ /<code>(\w+)<\/code>/g ];
+}
+
+is_deeply([ sort @ql_relations ], [ sort keys %schema_columns ],
+    'website query-language relations table lists every relation print-schema shows')
+    or diag('print-schema shows: ' . join(', ', sort keys %schema_columns));
+
+is_deeply(\%ql_columns, \%schema_columns,
+    'website query-language relations table columns match print-schema')
+    or diag("print-schema reported:\n$schema_text");
+
+# The page also shows the output of t/queries/ShellCalls.ql.  Run that query
+# against the fixture database and compare every line the page shows; "..."
+# stands for elided results.
+
+my ($ql_output) = $ql_page
+    =~ /\$ bin\/codeql4perl query run t\/queries\/ShellCalls\.ql[^\n]*\n(.*?)<\/code><\/pre>/s;
+ok(defined $ql_output, 'the website query-language page shows query output');
+
+my ($shell_calls) = cli('query', 'run', 't/queries/ShellCalls.ql',
+    '--database', $fixture_db);
+my %shell_lines = map { $_ => 1 } split /\n/, $shell_calls;
+my @ql_drift;
+for my $line (split /\n/, $ql_output // '') {
+    next if $line eq '' || $line =~ /^\s*\.\.\.\s*$/;
+    push @ql_drift, $line unless $shell_lines{$line};
+}
+is_deeply(\@ql_drift, [],
+    'website query-language sample query output matches the run')
+    or diag("The query run printed:\n$shell_calls");
 
 # --- the "What it finds" query table ------------------------------------
 # The table lists each query's id, CWE numbers and severity.  Read the QLDoc
@@ -289,5 +352,188 @@ is_deeply([ word_count($caption_files) // -1, word_count($caption_findings) // -
     [ $query_file_count, $finding_query_count ],
     'website Queries page caption counts match the pack')
     or diag('the caption should read: eleven query files, ten of them security findings');
+
+my ($index_queries)
+    = $index_page =~ /&mdash; the (\w+) security queries, what each reports/;
+is(word_count($index_queries) // -1, $finding_query_count,
+    'website index page security query count matches the pack');
+
+# --- the dataflow page --------------------------------------------------
+# Its sanitiser table writes out the extractor's %SANITIZER, and its limits
+# section gives the taint pass's sweep and hop counts.
+
+require CodeQL4Perl::Database;
+require CodeQL4Perl::Extractor;
+require CodeQL4Perl::Taint;
+
+my $dataflow_page = slurp('website/html/dataflow.html');
+
+my ($sanitizer_table)
+    = $dataflow_page =~ /<h2>Sanitisers<\/h2>.*?(<table>.*?<\/table>)/s;
+ok($sanitizer_table, 'the website dataflow page has a sanitiser table');
+
+my %KIND_WORD = (
+    command => 'CommandInjection',
+    code    => 'CodeInjection',
+    format  => 'FormatString',
+    path    => 'PathTraversal',
+    regex   => 'RegexInjection',
+    sql     => 'SqlInjection',
+);
+
+my %page_sanitizers;
+while (($sanitizer_table // '')
+    =~ /<td>((?:<code>[^<]+<\/code>[^<]*)+)<\/td>\s*<td>(.*?)<\/td>/gs) {
+    my ($names, $clears) = ($1, $2);
+    my @kinds;
+    if ($clears =~ /\bevery kind\b/) {
+        @kinds = ('*');
+    } else {
+        @kinds = map { $KIND_WORD{ lc $_ } }
+            grep { exists $KIND_WORD{ lc $_ } } $clears =~ /([A-Za-z]+)/g;
+    }
+    for my $name ($names =~ /<code>([^<]+)<\/code>/g) {
+        next if $name =~ /^\$/;    # the ($dbh-&gt;quote) example beside quote
+        $page_sanitizers{$name} = join ' ', sort @kinds;
+    }
+}
+
+my %sanitizer_kinds = map {
+    $_ => join ' ', sort @{ $CodeQL4Perl::Extractor::SANITIZER{$_} }
+} keys %CodeQL4Perl::Extractor::SANITIZER;
+is_deeply(\%page_sanitizers, \%sanitizer_kinds,
+    'website dataflow sanitiser table matches the extractor')
+    or diag('the extractor has: ' . join(', ', sort keys %sanitizer_kinds));
+
+# The sink-kind table names every kind in @SINKS, plus the three kinds the
+# query pack reports from facts other than a sink call.  Each row's
+# Operations column names the functions behind its kind; each name must be a
+# sink of that kind in @SINKS, except two-argument open, which
+# _sinks_for_call registers in code.  The column groups names ("the other
+# file operations"), so it cannot be required to list them all.
+
+my ($sink_table) = $dataflow_page =~ /<h2>Sinks<\/h2>.*?(<table>.*?<\/table>)/s;
+ok($sink_table, 'the website dataflow page has a sink-kind table');
+
+my %SINK_WORD = (
+    'command injection'      => 'CommandInjection',
+    'code injection'         => 'CodeInjection',
+    'sql injection'          => 'SqlInjection',
+    'path traversal'         => 'PathTraversal',
+    'format string'          => 'FormatString',
+    'regex injection'        => 'RegexInjection',
+    'unsafe deserialization' => 'UnsafeDeserialization',
+    'insecure randomness'    => 'InsecureRandomness',
+    'hard-coded credentials' => 'HardCodedCredentials',
+    'world-writable file'    => 'WorldWritableFile',
+);
+
+my %sink_names;
+for my $spec (@CodeQL4Perl::Extractor::SINKS) {
+    $sink_names{ $spec->[1]{kind} }{ $spec->[0] } = 1;
+}
+my %sink_extra = (
+    CommandInjection => { open => 1 },
+    PathTraversal    => { open => 1 },
+);
+
+my (@page_sink_kinds, @name_drift);
+for my $row (($sink_table // '') =~ /<tr>(.*?)<\/tr>/gs) {
+    my @cell = $row =~ /<td>(.*?)<\/td>/gs;
+    next unless @cell >= 3;
+    (my $label = $cell[0]) =~ s/<[^>]+>//g;
+    $label =~ s/&[^;]+;//g;
+    $label =~ s/^\s+|\s+$//g;
+    my $kind = $SINK_WORD{ lc $label };
+    push @page_sink_kinds, $kind;
+    next unless $kind && $sink_names{$kind};
+
+    for my $code ($cell[1] =~ /<code>(.*?)<\/code>/g) {
+        (my $name = $code) =~ s{//$}{};
+        $name =~ s/.*:://;
+        next if $name !~ /^\w+$/;
+        push @name_drift, "$label: $name is not a $kind sink"
+            unless $sink_names{$kind}{$name} || $sink_extra{$kind}{$name};
+    }
+}
+
+is(scalar(grep { !defined } @page_sink_kinds), 0,
+    'every sink-kind row names a kind the test knows');
+my @query_only = qw(InsecureRandomness HardCodedCredentials WorldWritableFile);
+is_deeply([ sort grep { defined } @page_sink_kinds ],
+    [ sort(keys %sink_names, @query_only) ],
+    'website dataflow sink-kind table lists every kind in @SINKS')
+    or diag('@SINKS has kinds: ' . join(', ', sort keys %sink_names));
+is_deeply(\@name_drift, [],
+    'website dataflow operations column names @SINKS sinks for the kind')
+    or diag(join("\n", @name_drift));
+
+# The step-kind table names the kinds the taint pass writes to taint_steps.
+# One snippet records every one of them: a source, the assignment that
+# carries it, two returns and the calls that receive them, an argument, a
+# parameter, an interpolation and the sink.
+
+my ($step_table)
+    = $dataflow_page =~ /<h2>Dataflow paths<\/h2>.*?(<table>.*?<\/table>)/s;
+ok($step_table, 'the website dataflow page has a step-kind table');
+
+my @page_steps = ($step_table // '')
+    =~ /<td><code>([a-z]+)<\/code><\/td>/g;
+
+my ($readme_step_table)
+    = $readme =~ /(\| Step kind \| Meaning \|\n(?:\|[^\n]*\n)+)/;
+ok($readme_step_table, 'the README has a step-kind table');
+my @readme_step_kinds
+    = ($readme_step_table // '') =~ /^\| `(\w+)` \|/mg;
+
+my $step_db = CodeQL4Perl::Database->create("$tmp/steps", overwrite => 1);
+my $step_extractor = CodeQL4Perl::Extractor->new(db => $step_db);
+$step_db->begin;
+$step_extractor->extract_source('steps.pl', <<'END');
+use CGI;
+my $q = CGI->new;
+sub fetch { my $v = $q->param('x'); return $v; }
+sub fmt   { my $a = shift; return "ls $a"; }
+system(fmt(fetch()));
+END
+$step_db->commit;
+CodeQL4Perl::Taint->new(db => $step_db)->run;
+my $step_rows = $step_db->select_all(
+    'SELECT DISTINCT kind FROM taint_steps');
+my @recorded_steps = sort map { $_->{kind} } @$step_rows;
+for my $table (
+    [ 'README', \@readme_step_kinds ],
+    [ 'website', \@page_steps ],
+) {
+    my ($name, $kinds) = @$table;
+    is_deeply([ sort @$kinds ], \@recorded_steps,
+        "$name step-kind table matches the steps the analysis records")
+        or diag('the analysis recorded: ' . join(', ', @recorded_steps));
+}
+
+my ($sweeps) = $dataflow_page =~ /\((\w+) sweeps\)/;
+is(word_count($sweeps) // -1, $CodeQL4Perl::Taint::MAX_SWEEPS,
+    'website dataflow sweep count matches the analysis');
+
+my ($hops) = $dataflow_page =~ /(\w+) call hops/;
+is(word_count($hops) // -1, $CodeQL4Perl::Taint::MAX_HOPS,
+    'website dataflow call-hop figure matches the analysis');
+
+# --- the CI page's exit-code table --------------------------------------
+# Check that the statuses the page lists are the ones the tool returns for
+# success, an error and an unknown command.
+
+my $ci_page = slurp('website/html/ci.html');
+my ($exit_table) = $ci_page =~ /<h2>Exit codes<\/h2>.*?(<table>.*?<\/table>)/s;
+ok($exit_table, 'the website CI page has an exit-code table');
+
+my @page_statuses = ($exit_table // '') =~ /<td><code>(\d+)<\/code><\/td>/g;
+my $error_status   = (cli('database', 'analyze', "$tmp/no-such-db"))[1];
+my $unknown_status = (cli('no-such-command'))[1];
+is_deeply([ sort { $a <=> $b } @page_statuses ],
+    [ sort { $a <=> $b } ($create_status, $error_status, $unknown_status) ],
+    'website CI exit-code table lists the statuses the tool returns')
+    or diag("the tool returned $create_status for success, $error_status"
+        . " for an error and $unknown_status for an unknown command");
 
 done_testing();

@@ -643,7 +643,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-430 assertions across thirty-one files: the interpolation scanner, the extractor's
+455 assertions across thirty-one files: the interpolation scanner, the extractor's
 facts, the taint analysis and every query against a vulnerable fixture (all
 expected findings, and no findings for safe patterns such as `quotemeta`,
 bound SQL parameters, validated input, multi-argument `system`, a value
@@ -680,10 +680,15 @@ baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned) and findings whose reported
 dataflow witness changed, the CLI end to end, and this README's figures checked
 against the tool: the self-scan of `lib/` (its line count, findings and their
-locations), the sample `database create` and `database analyze` output, the
-relations table against `database print-schema`, and the query tables in this
-README and on the website's Queries page against the ids, CWE tags,
-severities and counts in `ql/perl/security/`.
+locations), the sample `database create` and `database analyze` output in this
+README and on the website's index page, the relations table in this README and
+on the website's query-language page against `database print-schema`, that
+page's sample query output, the sanitiser and sink-kind tables and the
+step-kind table in this README and on the dataflow page against the extractor
+and the taint pass, the sweep and hop limits on the dataflow page, the exit
+codes on the CI page, and the query tables in this README and on the website's Queries
+page, plus the index page's query count, against the ids, CWE tags, severities
+and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
 extracts 6,555 lines of Perl in about 4 seconds, most of it PPI parsing. It

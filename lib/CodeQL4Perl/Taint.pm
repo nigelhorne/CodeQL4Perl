@@ -291,7 +291,7 @@ sub _load {
         [qw(id node kind description arg_index call line)], order => 'id');
 
     for my $row (@{ $db->rows('returns',
-        [qw(id sub sanitized sanitizes source nested_calls)]) }) {
+        [qw(id sub node sanitized sanitizes source nested_calls)]) }) {
         next unless defined $row->{sub};    # a return outside any subroutine
         push @{ $self->{returns_by_sub}{ $row->{sub} } }, $row;
         $self->{return_by_id}{ $row->{id} } = $row;

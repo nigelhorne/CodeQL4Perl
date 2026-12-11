@@ -10,6 +10,7 @@
 
 from Assignment a, StringLiteral s
 where a.value = s.node
+  and matches(a.name, "^[^@%]")
   and matches(a.name, "(?i)pass(?:word|wd|phrase)|secret|api_?key|access_?key|auth_?token|credential|private_?key")
   and length(s.value) >= 4
 select a, s, "Hard-coded credential: " + a.name + " is assigned the literal value '" + s.value + "'"

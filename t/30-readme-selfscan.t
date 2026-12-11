@@ -511,6 +511,86 @@ for my $table (
         or diag('the analysis recorded: ' . join(', ', @recorded_steps));
 }
 
+# Both pages show the path the taint pass records for
+# vulnerable/pipeline.pl:20. Compare every line with that flow's steps, in
+# order; "..." stands for elided steps, so every real step must be shown or
+# elided and a changed step or location fails.
+
+my $path_db = CodeQL4Perl::Database->create("$tmp/path", overwrite => 1);
+my $path_extractor = CodeQL4Perl::Extractor->new(db => $path_db);
+$path_db->begin;
+for my $name (qw(app.pl pipeline.pl)) {
+    open my $fh, '<', "t/fixtures/vulnerable/$name"
+        or die "cannot read t/fixtures/vulnerable/$name: $!\n";
+    local $/;
+    $path_extractor->extract_source("vulnerable/$name", scalar <$fh>);
+    close $fh;
+}
+$path_db->commit;
+CodeQL4Perl::Taint->new(db => $path_db)->run;
+
+my ($path_flow) = @{ $path_db->select_all(
+    'SELECT id FROM TaintFlow WHERE sink_file = ? AND sink_line = 20',
+    'vulnerable/pipeline.pl') };
+ok($path_flow, 'the fixtures record a flow to vulnerable/pipeline.pl:20');
+
+my $path_steps = $path_db->select_all(
+    'SELECT s.kind, s.description, f.path, n.line
+       FROM taint_steps s
+       LEFT JOIN nodes n ON n.id = s.node
+       LEFT JOIN files f ON f.id = n.file
+      WHERE s.flow = ? ORDER BY s.position', $path_flow ? $path_flow->{id} : -1);
+my @recorded_path = map {
+    "$_->{path}:$_->{line} $_->{description} ($_->{kind})"
+} @$path_steps;
+
+sub documented_path {
+    my ($block) = @_;
+    my @lines;
+    for my $line (split /\n/, $block // '') {
+        next if $line eq '';
+        if ($line =~ /^\s*\.\.\.\s*$/) {
+            push @lines, '...';
+        } elsif ($line =~ /^(\S+:\d+)\s+(.*?)\s+\((\w+)\)$/) {
+            push @lines, "$1 $2 ($3)";
+        } else {
+            push @lines, "unreadable: $line";
+        }
+    }
+    return \@lines;
+}
+
+sub path_matches {
+    my ($doc, $real, $di, $ri) = @_;
+    return $ri == @$real if $di == @$doc;
+    if ($doc->[$di] eq '...') {
+        return 1 if path_matches($doc, $real, $di + 1, $ri);
+        return 0 if $ri == @$real;
+        return path_matches($doc, $real, $di, $ri + 1);
+    }
+    return 0 if $ri == @$real || $doc->[$di] ne $real->[$ri];
+    return path_matches($doc, $real, $di + 1, $ri + 1);
+}
+
+my ($readme_path) = $readme
+    =~ /recorded path is:\s*\n\s*```\n(.*?)```/s;
+ok(defined $readme_path, 'the README shows the pipeline.pl:20 path');
+
+my ($page_path) = $dataflow_page
+    =~ /recorded path is:\s*<\/p>\s*<pre><code>(.*?)<\/code><\/pre>/s;
+ok(defined $page_path, 'the website dataflow page shows the pipeline.pl:20 path');
+
+for my $page (
+    [ 'README', $readme_path ],
+    [ 'website', $page_path ],
+) {
+    my ($name, $block) = @$page;
+    ok(path_matches(documented_path($block), \@recorded_path, 0, 0),
+        "$name recorded path matches the taint pass")
+        or diag("The taint pass recorded:\n"
+            . join('', map { "  $_\n" } @recorded_path));
+}
+
 my ($sweeps) = $dataflow_page =~ /\((\w+) sweeps\)/;
 is(word_count($sweeps) // -1, $CodeQL4Perl::Taint::MAX_SWEEPS,
     'website dataflow sweep count matches the analysis');

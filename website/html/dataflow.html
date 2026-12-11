@@ -250,8 +250,8 @@
 <p>
 	For <code>vulnerable/pipeline.pl:20</code> the recorded path is:
 </p>
-<pre><code>vulnerable/app.pl:39       CGI/form parameter                      (source)
-vulnerable/app.pl:39       passed as argument 1 to run_command()   (argument)
+<pre><code>vulnerable/pipeline.pl:39  CGI/form parameter                      (source)
+vulnerable/pipeline.pl:39  passed as argument 1 to run_command()   (argument)
 vulnerable/pipeline.pl:19  bound to parameter $arg of run_command() (parameter)
 vulnerable/pipeline.pl:20  $arg is interpolated into a string       (interpolation)
 vulnerable/pipeline.pl:20  qx() is a CommandInjection sink          (sink)</code></pre>

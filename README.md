@@ -393,7 +393,10 @@ A work-list dataflow over the extracted facts:
 * **Propagation**: through assignments, string interpolation, list
   construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
-  arguments through. Hash and array slots are tracked separately: taint
+  arguments through. A `return`'s `if`/`unless` modifier is a guard, not part
+  of the value it returns, so a tainted condition does not taint the result,
+  and a `shift` inside an anonymous sub shifts `@_`, not `@ARGV`. Hash and
+  array slots are tracked separately: taint
   stored in `$h{path}` reaches a read of `$h{path}` but not `$h{sql}`, while
   reading the container as a whole (passing `%h` to a sink) still sees the
   taint inside it. This is why SQL assembled from schema-checked identifiers
@@ -442,8 +445,8 @@ path-problem result can be rendered as a code flow. For
 `vulnerable/pipeline.pl:20` the recorded path is:
 
 ```
-vulnerable/app.pl:39       CGI/form parameter                      (source)
-vulnerable/app.pl:39       passed as argument 1 to run_command()   (argument)
+vulnerable/pipeline.pl:39  CGI/form parameter                      (source)
+vulnerable/pipeline.pl:39  passed as argument 1 to run_command()   (argument)
 vulnerable/pipeline.pl:19  bound to parameter $arg of run_command() (parameter)
 vulnerable/pipeline.pl:20  $arg is interpolated into a string       (interpolation)
 vulnerable/pipeline.pl:20  qx() is a CommandInjection sink          (sink)
@@ -643,10 +646,10 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-455 assertions across thirty-one files: the interpolation scanner, the extractor's
-facts, the taint analysis and every query against a vulnerable fixture (all
-expected findings, and no findings for safe patterns such as `quotemeta`,
-bound SQL parameters, validated input, multi-argument `system`, a value
+464 assertions across thirty-one files: the interpolation scanner, the
+extractor's facts, the taint analysis and every query against a vulnerable
+fixture (all expected findings, and no findings for safe patterns such as
+`quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
 kept in the hash slot it was stored in, a tainted subscript key not
 tainting the value it selects, and a value read through a tainted container
 (`$ENV{...}`, `$ARGV[0]`) still tainting), the
@@ -654,7 +657,9 @@ recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
 different subs and blocks stay distinct, shadowing resolves per block), option
-values from `GetOptions` reaching sinks, a file-scope `return` not warning,
+values from `GetOptions` reaching sinks, a file-scope `return` not warning, a
+`return` whose `if`/`unless` guard is tainted not tainting the returned value,
+a `shift` inside an anonymous sub not being command-line input,
 `for my $x (...)` scoping (the loop variable neither hides an outer `$x` after
 the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
@@ -672,7 +677,8 @@ still being reached while a shallower depth limit loses it, a chain one hop
 past the limit staying unreported until the limit is raised, a method result
 not inheriting its receiver's taint and a method name not matching an unrelated
 same-named sub, each sanitiser clearing only its own sink kinds as the
-`Assignment` view reports them, `chmod`, `utime` and `printf` reporting only
+`Assignment` view reports them, a list or hash of password test labels not being
+a credential while a scalar of the same name is, `chmod`, `utime` and `printf` reporting only
 their dangerous arguments, an unresolved method call on an unknown receiver not
 passing its argument through when the project defines a sub of that name while
 a library method of a name the project never defines still does, SARIF
@@ -685,13 +691,13 @@ README and on the website's index page, the relations table in this README and
 on the website's query-language page against `database print-schema`, that
 page's sample query output, the sanitiser and sink-kind tables and the
 step-kind table in this README and on the dataflow page against the extractor
-and the taint pass, the sweep and hop limits on the dataflow page, the exit
-codes on the CI page, and the query tables in this README and on the website's Queries
+and the taint pass, that page's recorded path for `vulnerable/pipeline.pl:20`,
+the sweep and hop limits on it, the exit codes on the CI page, and the query tables in this README and on the website's Queries
 page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,555 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,582 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

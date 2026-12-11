@@ -685,6 +685,16 @@ sub _visit_break {
         value => $self->_text($stmt));
     my ($line) = _line_col($stmt);
     my @expr = @els[1 .. $#els];
+    # `return $x if $cond` returns $x: the statement modifier and the
+    # condition after it are a guard, not part of the value, so taint in the
+    # condition does not leave the sub through the return.
+    for my $i (0 .. $#expr) {
+        my $content = $expr[$i]->content;
+        next unless defined $content
+            && $content =~ /\A(?:if|unless|while|until|for|foreach)\z/;
+        splice @expr, $i;
+        last;
+    }
     my $region = @expr ? $self->_region(\@expr, $node, $ctx) : undef;
 
     my $id = $self->{db}->insert('returns', {
@@ -985,6 +995,19 @@ sub _significant {
     } @_;
 }
 
+# True when the element at $i is the block of `sub { ... }` or
+# `sub name { ... }`, whose body shifts @_, not @ARGV.
+sub _is_sub_block {
+    my ($els, $i) = @_;
+    return 0 if $i < 1;
+    my $prev = $els->[ $i - 1 ];
+    return 0 unless $prev->isa('PPI::Token::Word');
+    return 1 if $prev->content eq 'sub';
+    return 0 if $i < 2;
+    my $before = $els->[ $i - 2 ];
+    return ($before->isa('PPI::Token::Word') && $before->content eq 'sub') ? 1 : 0;
+}
+
 sub _region {
     my ($self, $elements, $parent, $ctx) = @_;
 
@@ -1232,15 +1255,17 @@ sub _region {
         }
 
         if ($el->isa('PPI::Structure::Block')) {
-            # sort/map/grep blocks and anonymous hash values.
+            # sort/map/grep blocks and anonymous hash values.  An anonymous
+            # sub's body is not file scope: its `shift` shifts @_, not @ARGV.
             my $bnode = $self->_node('Block', $el, parent => $node);
             my @stmts = grep { $_->isa('PPI::Statement') } $el->schildren;
+            my $bctx = _is_sub_block(\@els, $i) ? { %$ctx, in_sub => 1 } : $ctx;
             if (@stmts) {
-                $self->_visit_block($el, $bnode, $ctx);
+                $self->_visit_block($el, $bnode, $bctx);
             }
             else {
                 my @inner = $self->_structure_elements($el);
-                my $sub = $self->_region(\@inner, $bnode, $ctx);
+                my $sub = $self->_region(\@inner, $bnode, $bctx);
                 push @{ $info->{refs} }, @{ $sub->{refs} };
                 push @{ $info->{calls} }, @{ $sub->{calls} };
             }
@@ -1724,7 +1749,9 @@ sub _source_for_call {
     elsif ($name eq 'readline') {
         $desc = 'file handle input';
     }
-    elsif ($name eq 'shift' && !$ctx->{sub}) {
+    elsif ($name eq 'shift' && !$ctx->{sub} && !$ctx->{in_sub}) {
+        # Only a file-scope shift reads @ARGV; inside an anonymous sub it
+        # reads @_, which is not user input by itself.
         $desc = 'command line arguments @ARGV';
     }
     else {

@@ -174,6 +174,76 @@ my $via = $db->select_all(
     "SELECT DISTINCT via FROM taint_flows ORDER BY via");
 ok((grep { $_->{via} =~ /CGI/ } @$via), 'the taint source is described in the flow');
 
+# `return $x if $cond` returns $x, not $cond: a function that returns a
+# constant path behind a tainted guard reports nothing.
+my $guard_tmp = File::Temp->newdir(CLEANUP => 1);
+my $guard_db = CodeQL4Perl::Database->create("$guard_tmp", overwrite => 1);
+my $guard_ex = CodeQL4Perl::Extractor->new(db => $guard_db);
+$guard_db->begin;
+$guard_ex->extract_source('guard.pl', <<'END');
+use CGI;
+my $q = CGI->new;
+sub checked {
+    my ($path) = @_;
+    return undef unless $q->param('ok');
+    return '/tmp/fixed.csv';
+}
+my $file = checked($q->param('name'));
+stat $file;
+END
+$guard_db->commit;
+CodeQL4Perl::Taint->new(db => $guard_db)->run;
+is(scalar @{ $guard_db->select_all('SELECT id FROM taint_flows') }, 0,
+    'an if/unless modifier does not taint the returned value');
+$guard_db->finish;
+
+# A shift inside an anonymous sub shifts @_, not @ARGV: it is not input.
+my $anon_tmp = File::Temp->newdir(CLEANUP => 1);
+my $anon_db = CodeQL4Perl::Database->create("$anon_tmp", overwrite => 1);
+my $anon_ex = CodeQL4Perl::Extractor->new(db => $anon_db);
+$anon_db->begin;
+$anon_ex->extract_source('anon.pl', <<'END');
+my $run = sub {
+    my $command = shift;
+    system($command);
+};
+$run->('ls');
+END
+$anon_db->commit;
+CodeQL4Perl::Taint->new(db => $anon_db)->run;
+is(scalar @{ $anon_db->select_all('SELECT id FROM taint_flows') }, 0,
+    'a shift inside an anonymous sub is not command line input');
+$anon_db->finish;
+
+# A credential is a scalar value: a list or hash of test labels beside a name
+# that suggests a password is not one, while a scalar of the same name is.
+my $cred_tmp = File::Temp->newdir(CLEANUP => 1);
+my $cred_db = CodeQL4Perl::Database->create("$cred_tmp", overwrite => 1);
+my $cred_ex = CodeQL4Perl::Extractor->new(db => $cred_db);
+$cred_db->begin;
+$cred_ex->extract_source('credentials.pl', <<'END');
+my @password_classes = ([ 'right', 'secret', 1 ], [ 'undef', undef, 0 ]);
+my %password_lookup = (password => 'hunter2');
+my $password = 'hunter2';
+END
+$cred_db->commit;
+is_deeply(locations($cred_db, 'ql/perl/security/HardcodedCredentials.ql'),
+    ['credentials.pl:3'],
+    'the credential query reports the scalar, not the list or the hash');
+$cred_db->finish;
+
+# At file scope it still reads @ARGV.
+my $argv_tmp = File::Temp->newdir(CLEANUP => 1);
+my $argv_db = CodeQL4Perl::Database->create("$argv_tmp", overwrite => 1);
+my $argv_ex = CodeQL4Perl::Extractor->new(db => $argv_db);
+$argv_db->begin;
+$argv_ex->extract_source('argv.pl', "my \$command = shift;\nsystem(\$command);\n");
+$argv_db->commit;
+CodeQL4Perl::Taint->new(db => $argv_db)->run;
+is(scalar @{ $argv_db->select_all('SELECT id FROM taint_flows') }, 1,
+    'a file-scope shift is still command line input');
+$argv_db->finish;
+
 $db->finish;
 $clean->finish;
 done_testing();

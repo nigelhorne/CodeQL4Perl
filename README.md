@@ -646,7 +646,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-466 assertions across thirty-one files: the interpolation scanner, the
+468 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -659,7 +659,7 @@ formats including SARIF `codeFlows`, lexical scoping (same-named variables in
 different subs and blocks stay distinct, shadowing resolves per block), option
 values from `GetOptions` reaching sinks, a file-scope `return` not warning, a `return` whose `if`/`unless` guard is tainted not tainting the returned value
 while a call in that guard is still reported, a `shift` inside an anonymous sub
-(with or without a prototype) not being command-line input,
+(with or without a prototype or an attribute) not being command-line input,
 `for my $x (...)` scoping (the loop variable neither hides an outer `$x` after
 the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
@@ -678,7 +678,8 @@ past the limit staying unreported until the limit is raised, a method result
 not inheriting its receiver's taint and a method name not matching an unrelated
 same-named sub, each sanitiser clearing only its own sink kinds as the
 `Assignment` view reports them, a list or hash of password test labels not being
-a credential while a scalar of the same name is, `chmod`, `utime` and `printf` reporting only
+a credential while a scalar of the same name is and a credential in a hash slot
+being reported while a slot of another name is not, `chmod`, `utime` and `printf` reporting only
 their dangerous arguments, an unresolved method call on an unknown receiver not
 passing its argument through when the project defines a sub of that name while
 a library method of a name the project never defines still does, SARIF
@@ -697,7 +698,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,587 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,595 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

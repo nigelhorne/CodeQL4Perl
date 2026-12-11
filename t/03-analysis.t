@@ -255,6 +255,24 @@ is(scalar @{ $proto_db->select_all('SELECT id FROM taint_flows') }, 0,
     'a shift in a prototyped anonymous sub is not command line input');
 $proto_db->finish;
 
+# An attribute does not change that either.
+my $attr_tmp = File::Temp->newdir(CLEANUP => 1);
+my $attr_db = CodeQL4Perl::Database->create("$attr_tmp", overwrite => 1);
+my $attr_ex = CodeQL4Perl::Extractor->new(db => $attr_db);
+$attr_db->begin;
+$attr_ex->extract_source('attr.pl', <<'END');
+my $run = sub :lvalue {
+    my $command = shift;
+    system($command);
+};
+$run->('ls');
+END
+$attr_db->commit;
+CodeQL4Perl::Taint->new(db => $attr_db)->run;
+is(scalar @{ $attr_db->select_all('SELECT id FROM taint_flows') }, 0,
+    'a shift in an attributed anonymous sub is not command line input');
+$attr_db->finish;
+
 # A credential is a scalar value: a list or hash of test labels beside a name
 # that suggests a password is not one, while a scalar of the same name is.
 my $cred_tmp = File::Temp->newdir(CLEANUP => 1);
@@ -271,6 +289,25 @@ is_deeply(locations($cred_db, 'ql/perl/security/HardcodedCredentials.ql'),
     ['credentials.pl:3'],
     'the credential query reports the scalar, not the list or the hash');
 $cred_db->finish;
+
+# A credential can sit in a hash slot: the container name says nothing, but
+# the key does.
+my $slot_tmp = File::Temp->newdir(CLEANUP => 1);
+my $slot_db = CodeQL4Perl::Database->create("$slot_tmp", overwrite => 1);
+my $slot_ex = CodeQL4Perl::Extractor->new(db => $slot_db);
+$slot_db->begin;
+$slot_ex->extract_source('slots.pl', <<'END');
+my $config = {};
+$config->{password} = 'hunter2';
+$config->{api_key} = 'AKIAIOSFODNN7EXAMPLE';
+$config->{username} = 'admin';
+$config{'db_password'} = 'letmein';
+END
+$slot_db->commit;
+is_deeply([ sort @{ locations($slot_db, 'ql/perl/security/HardcodedCredentials.ql') } ],
+    [ sort qw(slots.pl:2 slots.pl:3 slots.pl:5) ],
+    'the credential query reports a literal in a credential-named hash slot');
+$slot_db->finish;
 
 # At file scope it still reads @ARGV.
 my $argv_tmp = File::Temp->newdir(CLEANUP => 1);

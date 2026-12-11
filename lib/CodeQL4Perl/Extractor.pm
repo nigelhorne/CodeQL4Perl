@@ -1005,9 +1005,17 @@ sub _is_sub_block {
     my ($els, $i) = @_;
     my $j = $i - 1;
     return 0 if $j < 0;
-    # A prototype follows only `sub`, so it marks a sub body on its own; PPI
-    # can leave the word itself out of the slice.
-    return 1 if $els->[$j]->isa('PPI::Token::Prototype');
+    # A prototype or an attribute follows only `sub`, so either one marks a
+    # sub body on its own; PPI can leave the word itself out of the slice.  An
+    # attribute arrives as `: name`, an operator then an attribute token.
+    while ($j >= 0) {
+        my $el = $els->[$j];
+        return 1 if $el->isa('PPI::Token::Prototype');
+        $j--, next if $el->isa('PPI::Token::Attribute');
+        $j--, next if $el->isa('PPI::Token::Operator') && $el->content eq ':';
+        last;
+    }
+    return 0 if $j < 0;
     $j-- if $els->[$j]->isa('PPI::Token::Word') && $els->[$j]->content ne 'sub';
     return ($j >= 0 && $els->[$j]->isa('PPI::Token::Word')
         && $els->[$j]->content eq 'sub') ? 1 : 0;

@@ -646,7 +646,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-464 assertions across thirty-one files: the interpolation scanner, the
+466 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -657,9 +657,9 @@ recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
 different subs and blocks stay distinct, shadowing resolves per block), option
-values from `GetOptions` reaching sinks, a file-scope `return` not warning, a
-`return` whose `if`/`unless` guard is tainted not tainting the returned value,
-a `shift` inside an anonymous sub not being command-line input,
+values from `GetOptions` reaching sinks, a file-scope `return` not warning, a `return` whose `if`/`unless` guard is tainted not tainting the returned value
+while a call in that guard is still reported, a `shift` inside an anonymous sub
+(with or without a prototype) not being command-line input,
 `for my $x (...)` scoping (the loop variable neither hides an outer `$x` after
 the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
@@ -697,7 +697,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,582 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,587 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

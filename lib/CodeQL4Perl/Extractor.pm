@@ -687,14 +687,18 @@ sub _visit_break {
     my @expr = @els[1 .. $#els];
     # `return $x if $cond` returns $x: the statement modifier and the
     # condition after it are a guard, not part of the value, so taint in the
-    # condition does not leave the sub through the return.
+    # condition does not leave the sub through the return.  The guard is still
+    # walked, so a call or a sink inside it stays in the facts.
+    my @guard;
     for my $i (0 .. $#expr) {
         my $content = $expr[$i]->content;
         next unless defined $content
             && $content =~ /\A(?:if|unless|while|until|for|foreach)\z/;
+        @guard = @expr[ $i + 1 .. $#expr ];
         splice @expr, $i;
         last;
     }
+    $self->_region(\@guard, $node, $ctx) if @guard;
     my $region = @expr ? $self->_region(\@expr, $node, $ctx) : undef;
 
     my $id = $self->{db}->insert('returns', {
@@ -995,17 +999,18 @@ sub _significant {
     } @_;
 }
 
-# True when the element at $i is the block of `sub { ... }` or
-# `sub name { ... }`, whose body shifts @_, not @ARGV.
+# True when the element at $i is the block of an anonymous sub, whose body
+# shifts @_, not @ARGV: `sub { ... }`, `sub name { ... }` or `sub ($$) { ... }`.
 sub _is_sub_block {
     my ($els, $i) = @_;
-    return 0 if $i < 1;
-    my $prev = $els->[ $i - 1 ];
-    return 0 unless $prev->isa('PPI::Token::Word');
-    return 1 if $prev->content eq 'sub';
-    return 0 if $i < 2;
-    my $before = $els->[ $i - 2 ];
-    return ($before->isa('PPI::Token::Word') && $before->content eq 'sub') ? 1 : 0;
+    my $j = $i - 1;
+    return 0 if $j < 0;
+    # A prototype follows only `sub`, so it marks a sub body on its own; PPI
+    # can leave the word itself out of the slice.
+    return 1 if $els->[$j]->isa('PPI::Token::Prototype');
+    $j-- if $els->[$j]->isa('PPI::Token::Word') && $els->[$j]->content ne 'sub';
+    return ($j >= 0 && $els->[$j]->isa('PPI::Token::Word')
+        && $els->[$j]->content eq 'sub') ? 1 : 0;
 }
 
 sub _region {

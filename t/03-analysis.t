@@ -197,6 +197,28 @@ is(scalar @{ $guard_db->select_all('SELECT id FROM taint_flows') }, 0,
     'an if/unless modifier does not taint the returned value');
 $guard_db->finish;
 
+# The guard is not the value, but its calls are still facts: a sink there is
+# reported.
+my $gcall_tmp = File::Temp->newdir(CLEANUP => 1);
+my $gcall_db = CodeQL4Perl::Database->create("$gcall_tmp", overwrite => 1);
+my $gcall_ex = CodeQL4Perl::Extractor->new(db => $gcall_db);
+$gcall_db->begin;
+$gcall_ex->extract_source('guardcall.pl', <<'END');
+use CGI;
+my $q = CGI->new;
+sub f {
+    my $v = $q->param('x');
+    return $v if system($q->param('cmd'));
+    return $v;
+}
+my $r = f();
+END
+$gcall_db->commit;
+CodeQL4Perl::Taint->new(db => $gcall_db)->run;
+is_deeply(locations($gcall_db, 'ql/perl/security/CommandInjection.ql'),
+    ['guardcall.pl:5'], 'a sink in a return guard is still reported');
+$gcall_db->finish;
+
 # A shift inside an anonymous sub shifts @_, not @ARGV: it is not input.
 my $anon_tmp = File::Temp->newdir(CLEANUP => 1);
 my $anon_db = CodeQL4Perl::Database->create("$anon_tmp", overwrite => 1);
@@ -214,6 +236,24 @@ CodeQL4Perl::Taint->new(db => $anon_db)->run;
 is(scalar @{ $anon_db->select_all('SELECT id FROM taint_flows') }, 0,
     'a shift inside an anonymous sub is not command line input');
 $anon_db->finish;
+
+# A prototype does not change that.
+my $proto_tmp = File::Temp->newdir(CLEANUP => 1);
+my $proto_db = CodeQL4Perl::Database->create("$proto_tmp", overwrite => 1);
+my $proto_ex = CodeQL4Perl::Extractor->new(db => $proto_db);
+$proto_db->begin;
+$proto_ex->extract_source('proto.pl', <<'END');
+my $run = sub ($$) {
+    my $command = shift;
+    system($command);
+};
+$run->('ls', 'x');
+END
+$proto_db->commit;
+CodeQL4Perl::Taint->new(db => $proto_db)->run;
+is(scalar @{ $proto_db->select_all('SELECT id FROM taint_flows') }, 0,
+    'a shift in a prototyped anonymous sub is not command line input');
+$proto_db->finish;
 
 # A credential is a scalar value: a list or hash of test labels beside a name
 # that suggests a password is not one, while a scalar of the same name is.

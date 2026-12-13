@@ -283,7 +283,8 @@ sub extract_source {
 
     # Constant patterns this file names, so `$x =~ $RE` is the same check as
     # `$x =~ qr/.../`.
-    $self->{const_patterns} = _constant_patterns($doc);
+    $self->{const_patterns}  = _constant_patterns($doc);
+    $self->{pattern_by_vid} = {};
 
     my $db = $self->{db};
     my $file_id = $db->file_id($relpath);
@@ -558,6 +559,11 @@ sub _visit_declaration {
     my $op = $els[$op_index]->content;
     my @rhs = @els[$op_index + 1 .. $#els];
     my $rhs = $self->_region(\@rhs, $snode, $ctx);
+
+    # `my $RE = qr/.../`: later matches on this variable are constant patterns.
+    my @value = _significant(@rhs);
+    $self->_remember_pattern($declared[0]{name}, $value[0])
+        if @declared == 1 && @value == 1;
 
     if (@declared && _is_magic_underscore(\@rhs)) {
         # my ($a, $b) = @_; each variable receives one argument.
@@ -984,6 +990,15 @@ sub _assignment {
         next unless defined $d->{var};
         $self->_record_assignment($d, $rhs, $op, $snode, $ctx);
     }
+
+    # `$RE = qr/.../` makes later matches on that variable constant patterns.
+    my @value = _significant(@rhs);
+    if (@value == 1) {
+        for my $d (@declared) {
+            next if defined $d->{handle} && length $d->{handle};
+            $self->_remember_pattern($d->{name}, $value[0]);
+        }
+    }
     return 1;
 }
 
@@ -1131,7 +1146,8 @@ sub _region {
             # A match on a constant pattern held in a variable: $x =~ $RE.
             if ($prev && $prev->isa('PPI::Token::Operator')
                 && $prev->content eq '=~') {
-                my $pat = $self->{const_patterns}{ $el->content };
+                my $pat = $self->_constant_pattern($el->content,
+                    (_line_col($el))[0]);
                 if (defined $pat) {
                     my ($target, $thandle) = _match_target(\@els, $i);
                     if ($target && $self->_apply_match($target, $thandle,
@@ -2154,7 +2170,7 @@ sub _each_statement {
 # Constant patterns a file names: `my $RE = qr/.../`,
 # `Readonly my $RE => qr/.../`, or a quoted pattern string.  A match on such a
 # variable is the same check as a match on the literal pattern.  Returns a
-# hash from the variable name to the pattern body.
+# hash from the variable name to the bodies assigned to it, in file order.
 sub _constant_patterns {
     my ($doc) = @_;
 
@@ -2167,25 +2183,64 @@ sub _constant_patterns {
             next unless $lhs->isa('PPI::Token::Symbol');
             next unless $op->isa('PPI::Token::Operator')
                 && ($op->content eq '=' || $op->content eq '=>');
-            next unless $rhs->isa('PPI::Token::QuoteLike::Regexp')
-                || $rhs->isa('PPI::Token::Quote::Single')
-                || $rhs->isa('PPI::Token::Quote::Double')
-                || $rhs->isa('PPI::Token::Quote::Literal');
 
-            my $parts = _literal_parts($rhs->content);
-            my $body = $parts->{body};
-            next unless defined $body && length $body;
-
-            # A pattern that interpolates a variable is not a constant.
-            if ($rhs->isa('PPI::Token::QuoteLike::Regexp')
-                || $rhs->isa('PPI::Token::Quote::Double')) {
-                next if $body =~ /(?<!\\)\$(?=[A-Za-z_{])/
-                    || $body =~ /(?<!\\)\@(?=[A-Za-z_{])/;
-            }
-            $pattern{ $lhs->content } = $body;
+            my $body = _literal_pattern($rhs);
+            next unless defined $body;
+            push @{ $pattern{ $lhs->content } }, $body;
         }
     });
     return \%pattern;
+}
+
+# The body of a constant pattern token: qr/.../, '...', "..." or q(...).  A
+# pattern that interpolates a variable is not a constant.
+sub _literal_pattern {
+    my ($el) = @_;
+    return undef unless $el;
+    return undef unless $el->isa('PPI::Token::QuoteLike::Regexp')
+        || $el->isa('PPI::Token::Quote::Single')
+        || $el->isa('PPI::Token::Quote::Double')
+        || $el->isa('PPI::Token::Quote::Literal');
+
+    my $parts = _literal_parts($el->content);
+    my $body = $parts->{body};
+    return undef unless defined $body && length $body;
+
+    if ($el->isa('PPI::Token::QuoteLike::Regexp')
+        || $el->isa('PPI::Token::Quote::Double')) {
+        return undef if $body =~ /(?<!\\)\$(?=[A-Za-z_{])/
+            || $body =~ /(?<!\\)\@(?=[A-Za-z_{])/;
+    }
+    return $body;
+}
+
+# The constant pattern a name resolves to at this point in the file.  A `my`
+# variable is a different pattern in each scope, so the pattern of the nearest
+# declaration wins.  The per-name scan is used only when the file names the
+# pattern once: that covers `Readonly my $RE => qr/.../`, where the extractor
+# declares no lexical, and a declaration below its match.
+sub _constant_pattern {
+    my ($self, $name, $line) = @_;
+
+    my $vid = $self->_vid($name, line => $line);
+    my $pat = $self->{pattern_by_vid}{$vid};
+    return $pat if defined $pat;
+
+    my $bodies = $self->{const_patterns}{$name};
+    return undef unless $bodies && @$bodies == 1;
+    return $bodies->[0];
+}
+
+# Remember the pattern a variable now holds, keyed by the variable it resolves
+# to, so two same-named patterns in different scopes do not collide.
+sub _remember_pattern {
+    my ($self, $name, $el) = @_;
+    my $body = _literal_pattern($el);
+    return 0 unless defined $body;
+    my $vid = $self->_vid($name);
+    return 0 unless defined $vid;
+    $self->{pattern_by_vid}{$vid} = $body;
+    return 1;
 }
 
 # How many capture groups does the pattern body have?  `(?:...)`, `(?=...)`

@@ -645,8 +645,9 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   tainted and a sink it reaches is reported. A pattern anchored at both ends
   such as `if ($x =~ /^(\w+)$/)` captures nothing untrusted, so the capture is
   clean. The pattern can be a constant held in a variable (`my $RE =
-  qr/(\w+)/; $x =~ $RE`), which gets the same rule; a variable whose value is
-  not a constant pattern is not followed. Only capture groups are followed:
+  qr/(\w+)/; $x =~ $RE`), which gets the same rule, resolved in the scope of
+  the match, so two subs can each name their own `$RE`; a variable whose value
+  is not a constant pattern is not followed. Only capture groups are followed:
   `@-`/`@+` are not.
 * **A curated sanitiser and source list** (see above) rather than an open
   model: extend `%SANITIZER` (name to the sink kinds it clears, `'*'` for all),
@@ -661,7 +662,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-476 assertions across thirty-one files: the interpolation scanner, the
+478 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -672,7 +673,9 @@ sub returns reaching `open()` and `qr//`, still tainting, `$1` and `$2`
 following the variable they matched, a value captured by an unanchored pattern
 staying tainted while one captured by an anchored pattern stays clean, a
 match on a hash or array element such as `$h{k}` following that slot, and a
-constant pattern held in a variable treated like the literal), the
+constant pattern held in a variable treated like the literal, two same-named
+patterns in different subs each used in its own scope, and a validating
+pattern in a variable clearing the value it matched), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
@@ -718,7 +721,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,771 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,826 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

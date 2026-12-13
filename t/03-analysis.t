@@ -467,6 +467,51 @@ is_deeply(locations($cap_var_db, 'ql/perl/security/CommandInjection.ql'),
     'a capture from a constant pattern in a variable stays tainted');
 $cap_var_db->finish;
 
+# Two subs can each name their pattern $RE.  A match uses the pattern of its
+# own scope: the unanchored one captures taint, the anchored one does not.
+my $cap_scope_db
+    = CodeQL4Perl::Database->create("$cap_tmp/varpattern-scope", overwrite => 1);
+my $cap_scope_ex = CodeQL4Perl::Extractor->new(db => $cap_scope_db);
+$cap_scope_db->begin;
+$cap_scope_ex->extract_source('capture-varbind.pl', <<'END');
+sub capture {
+    my $RE = qr/(\w+)/;
+    my $raw = $ENV{QUERY};
+    $raw =~ $RE;
+    system($1);
+}
+sub validate {
+    my $RE = qr/^[\w-]+\z/;
+    my $raw = $ENV{USER};
+    return 1 if $raw =~ $RE;
+    return 0;
+}
+END
+$cap_scope_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_scope_db)->run;
+is_deeply(locations($cap_scope_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-varbind.pl:5'],
+    'each sub matches on the pattern of its own scope');
+$cap_scope_db->finish;
+
+# A validating pattern held in a variable clears the value it matched.
+my $san_var_db
+    = CodeQL4Perl::Database->create("$cap_tmp/varpattern-validate", overwrite => 1);
+my $san_var_ex = CodeQL4Perl::Extractor->new(db => $san_var_db);
+$san_var_db->begin;
+$san_var_ex->extract_source('validate-varpattern.pl', <<'END');
+my $RE = qr/^\d+$/;
+my $n = $ENV{COUNT};
+if ($n =~ $RE) {
+    system($n);
+}
+END
+$san_var_db->commit;
+CodeQL4Perl::Taint->new(db => $san_var_db)->run;
+is_deeply(locations($san_var_db, 'ql/perl/security/CommandInjection.ql'), [],
+    'a validating pattern in a variable clears the value it matched');
+$san_var_db->finish;
+
 $db->finish;
 $clean->finish;
 done_testing();

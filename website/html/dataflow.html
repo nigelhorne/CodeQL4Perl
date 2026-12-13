@@ -171,7 +171,11 @@
 <p>
 	Anchored validation guards also clear a variable from the guard onwards, for
 	every kind: after <code>if ($name =~ /^\d+$/)</code>, <code>$name</code> is
-	clean. The table lives in <code>%SANITIZER</code> in
+	clean. A capture is not a sanitiser: <code>$1</code>, <code>$2</code> and
+	higher copy the matched variable, so <code>$x =~ /(\w+)/</code> leaves
+	<code>$1</code> tainted while a pattern anchored at both ends leaves it
+	clean. The table lives in
+	<code>%SANITIZER</code> in
 	<code>lib/CodeQL4Perl/Extractor.pm</code>; <code>Taint.pm</code> shares it,
 	and the kinds are stored in the <code>sanitizes</code> column beside the
 	boolean <code>sanitized</code>.

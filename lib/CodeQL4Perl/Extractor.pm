@@ -281,6 +281,10 @@ sub extract_source {
     }
     $doc->index_locations;
 
+    # Constant patterns this file names, so `$x =~ $RE` is the same check as
+    # `$x =~ qr/.../`.
+    $self->{const_patterns} = _constant_patterns($doc);
+
     my $db = $self->{db};
     my $file_id = $db->file_id($relpath);
     my $lines = ($text =~ tr/\n//) + 1;
@@ -1124,6 +1128,21 @@ sub _region {
         }
 
         if ($el->isa('PPI::Token::Symbol')) {
+            # A match on a constant pattern held in a variable: $x =~ $RE.
+            if ($prev && $prev->isa('PPI::Token::Operator')
+                && $prev->content eq '=~') {
+                my $pat = $self->{const_patterns}{ $el->content };
+                if (defined $pat) {
+                    my ($target, $thandle) = _match_target(\@els, $i);
+                    if ($target && $self->_apply_match($target, $thandle,
+                        $pat, $node, $ctx)) {
+                        $info->{sanitized} = 1;
+                        $info->{sanitizes} = _kinds_union(
+                            $info->{sanitizes}, '*');
+                    }
+                }
+            }
+
             my ($handle, $next_i, $inner_refs) = $self->_consume_chain(\@els, $i, $node, $ctx);
             my ($vnode, $vid) = $self->_var_ref($el, $node, $ctx, $handle, 'read');
             # A subscript holds the key of the read, not its value:
@@ -1164,6 +1183,9 @@ sub _region {
                 my $inner_name = $inner->content;
                 ($vnode, $vid) = $self->_var_ref($inner, $node, $ctx, '', 'read');
                 push @{ $info->{refs} }, { var => $vid, node => $vnode, kind => 'variable' };
+                # `\%ENV` hands the environment itself to whoever gets the
+                # reference, so the reference is a source like `$ENV{...}`.
+                $self->_record_source_var($vid, $vnode, $inner, $ctx);
                 # The dereferenced variable is also the value.
                 my ($dn) = $self->_node('Variable', $el, parent => $node,
                     name => $el->content . $inner_name,
@@ -2042,24 +2064,69 @@ sub _regex_token {
         $self->_sinks_for_call($cid, $node, 'qr', 0, [ [ $el ] ], $ctx);
     }
 
-    # A restrictive anchored check validates the variable it matches against:
-    #   if ($name =~ /^[A-Za-z0-9_-]+$/) { ... }
+    # A match on a literal pattern changes the variable it ran on, as does a
+    # match on a constant pattern held in a variable.
     my $sanitized = 0;
-    if (($prefix eq '' or $prefix eq 'm') && _is_validating_pattern($body)) {
-        my $target = _match_target($els, $i);
-        if ($target && $target->isa('PPI::Token::Symbol')) {
-            my $vid = $self->_vid($target->content, line => $line);
-            $self->{db}->insert('sanitized_vars', {
-                var => $vid, file => $self->{file_id}, line => $line,
-                node => $node, reason => 'anchored pattern match',
-            });
-            $sanitized = 1;
-        }
+    if ($prefix eq '' or $prefix eq 'm') {
+        my ($target, $handle) = _match_target($els, $i);
+        $sanitized = $self->_apply_match($target, $handle, $body, $node, $ctx)
+            if $target;
     }
 
     # A validation guard is not tied to one kind of sink.
     return { node => $node, refs => \@refs, calls => \@calls,
         sanitized => $sanitized, sanitizes => $sanitized ? '*' : undef };
+}
+
+# What a match does to the variable it ran on.  A restrictive anchored check
+# validates that variable:
+#   if ($name =~ /^[A-Za-z0-9_-]+$/) { ... }
+# The capture of such a check is clean too.  A pattern that is not anchored at
+# both ends can capture part of an untrusted value, so every capture group
+# copies the taint of what it matched: record that as an assignment of $1, $2,
+# and so on.  The target can be a subscript, as in $h{k} =~ /re/, so the read
+# keeps its subscript chain.  Returns true when the match sanitises the target.
+sub _apply_match {
+    my ($self, $target, $handle, $body, $node, $ctx) = @_;
+    return 0 unless $target;
+
+    my ($line) = _line_col($target);
+
+    if (_is_validating_pattern($body)) {
+        my $vid = $self->_vid($target->content, line => $line);
+        $self->{db}->insert('sanitized_vars', {
+            var => $vid, file => $self->{file_id}, line => $line,
+            node => $node, reason => 'anchored pattern match',
+        });
+        return 1;
+    }
+    return 0 if _is_anchored_pattern($body);
+
+    my ($tref, $vid) = $self->_var_ref($target, $node, $ctx, $handle, 'read');
+    return 0 unless defined $vid;
+
+    for my $n (1 .. _capture_count($body)) {
+        my $cap = $self->_vid("\$$n", line => $line);
+        my $id = $self->{db}->insert('assignments', {
+            var => $cap, lhs_node => $node, lhs_handle => '',
+            rhs_node => $node, value => $node, op => 'capture',
+            sub => $ctx->{sub}, file => $self->{file_id},
+            line => $line, statement => $node, nested_calls => '',
+        });
+        $self->_refs('assignment', $id,
+            [ { var => $vid, node => $tref, kind => 'variable' } ]);
+        $self->{counts}{assignments}++;
+    }
+    return 0;
+}
+
+# Is the pattern anchored at both ends?  A match can only capture part of an
+# untrusted value when it is not, so then $1 carries the taint on.
+sub _is_anchored_pattern {
+    my ($body) = @_;
+    return 0 unless defined $body;
+    return 0 unless $body =~ /\A(?:\^|\\A)/;
+    return $body =~ /(?:\$|\\z)\z/ ? 1 : 0;
 }
 
 sub _is_validating_pattern {
@@ -2074,16 +2141,125 @@ sub _is_validating_pattern {
     return 1;
 }
 
-# The variable a match applies to: $x =~ /re/ or $x =~ m{re}.
+# Every statement under a node, at any depth.
+sub _each_statement {
+    my ($node, $cb) = @_;
+    for my $child ($node->schildren) {
+        $cb->($child) if $child->isa('PPI::Statement');
+        _each_statement($child, $cb) if $child->isa('PPI::Node');
+    }
+    return;
+}
+
+# Constant patterns a file names: `my $RE = qr/.../`,
+# `Readonly my $RE => qr/.../`, or a quoted pattern string.  A match on such a
+# variable is the same check as a match on the literal pattern.  Returns a
+# hash from the variable name to the pattern body.
+sub _constant_patterns {
+    my ($doc) = @_;
+
+    my %pattern;
+    _each_statement($doc, sub {
+        my ($stmt) = @_;
+        my @els = _significant($stmt->elements);
+        for my $i (0 .. $#els - 2) {
+            my ($lhs, $op, $rhs) = @els[ $i .. $i + 2 ];
+            next unless $lhs->isa('PPI::Token::Symbol');
+            next unless $op->isa('PPI::Token::Operator')
+                && ($op->content eq '=' || $op->content eq '=>');
+            next unless $rhs->isa('PPI::Token::QuoteLike::Regexp')
+                || $rhs->isa('PPI::Token::Quote::Single')
+                || $rhs->isa('PPI::Token::Quote::Double')
+                || $rhs->isa('PPI::Token::Quote::Literal');
+
+            my $parts = _literal_parts($rhs->content);
+            my $body = $parts->{body};
+            next unless defined $body && length $body;
+
+            # A pattern that interpolates a variable is not a constant.
+            if ($rhs->isa('PPI::Token::QuoteLike::Regexp')
+                || $rhs->isa('PPI::Token::Quote::Double')) {
+                next if $body =~ /(?<!\\)\$(?=[A-Za-z_{])/
+                    || $body =~ /(?<!\\)\@(?=[A-Za-z_{])/;
+            }
+            $pattern{ $lhs->content } = $body;
+        }
+    });
+    return \%pattern;
+}
+
+# How many capture groups does the pattern body have?  `(?:...)`, `(?=...)`
+# and the other `(?...)` forms do not capture; a named group does.  A `(`
+# that is escaped or inside a character class is literal.
+sub _capture_count {
+    my ($body) = @_;
+    return 0 unless defined $body;
+
+    my $count = 0;
+    my $in_class = 0;
+    my $i = 0;
+    while ($i < length $body) {
+        my $c = substr($body, $i, 1);
+        if ($c eq '\\') {
+            $i += 2;
+            next;
+        }
+        if ($in_class) {
+            $in_class = 0 if $c eq ']';
+            $i++;
+            next;
+        }
+        if ($c eq '[') {
+            $in_class = 1;
+            $i++;
+            next;
+        }
+        if ($c eq '(') {
+            my $rest = substr($body, $i + 1);
+            # Only `(?<name>`, `(?'name'` and `(?P<name>` capture.
+            $count++ if $rest !~ /^\?/
+                or $rest =~ /^\?(?:P?<[A-Za-z_]\w*>|'[A-Za-z_]\w*')/;
+        }
+        $i++;
+    }
+    return $count;
+}
+
+# The variable a match applies to, and its subscript chain: $x =~ /re/,
+# $h{k} =~ /re/ or $obj->{k} =~ m{re}.  Returns (symbol, handle).
 sub _match_target {
     my ($els, $i) = @_;
-    return undef if $i < 2;
+    return () if $i < 2;
     my $op = $els->[$i - 1];
-    return undef unless $op && $op->isa('PPI::Token::Operator')
+    return () unless $op && $op->isa('PPI::Token::Operator')
         && $op->content =~ /^=~$/;
-    my $target = $els->[$i - 2];
-    return $target if $target && $target->isa('PPI::Token::Symbol');
-    return undef;
+
+    my @chain;
+    my $j = $i - 2;
+    while ($j >= 0) {
+        my $el = $els->[$j];
+        if ($el->isa('PPI::Structure::Subscript')) {
+            unshift @chain, $el->content;
+            $j--;
+            next;
+        }
+        if ($el->isa('PPI::Token::Operator') && $el->content eq '->') {
+            my $nxt = $els->[$j + 1];
+            if ($nxt && $nxt->isa('PPI::Structure::Subscript')) {
+                unshift @chain, '->';
+                $j--;
+                next;
+            }
+        }
+        last;
+    }
+
+    my $target = $j >= 0 ? $els->[$j] : undef;
+    return () unless $target && $target->isa('PPI::Token::Symbol');
+
+    my $handle = join('', @chain);
+    $handle =~ s/\s+/ /g;
+    return ($target, $handle);
 }
 
 # Split a literal token into prefix (q/qq/qr/m/s/tr), delimiter and body.

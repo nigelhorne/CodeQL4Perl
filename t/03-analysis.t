@@ -309,6 +309,39 @@ is_deeply([ sort @{ locations($slot_db, 'ql/perl/security/HardcodedCredentials.q
     'the credential query reports a literal in a credential-named hash slot');
 $slot_db->finish;
 
+# %ENV stays untrusted when it is handed on as a hash reference: _env
+# returns \%ENV, and a key read from that reference is still user input.
+my $env_tmp = File::Temp->newdir(CLEANUP => 1);
+my $env_db = CodeQL4Perl::Database->create("$env_tmp", overwrite => 1);
+my $env_ex = CodeQL4Perl::Extractor->new(db => $env_db);
+$env_db->begin;
+$env_ex->extract_source('envref.pl', <<'END');
+package EnvRef;
+sub _env {
+    my $self = shift;
+    return $self->{'_env'} || \%ENV;
+}
+sub open_agent {
+    my $self = shift;
+    my $ua = $self->_env->{'HTTP_USER_AGENT'};
+    open(my $fh, '<', $ua) or die $!;
+}
+sub agent_re {
+    my $self = shift;
+    my $ua = $self->_env->{'HTTP_USER_AGENT'};
+    return qr/^$ua/;
+}
+END
+$env_db->commit;
+CodeQL4Perl::Taint->new(db => $env_db)->run;
+is_deeply([ sort @{ locations($env_db, 'ql/perl/security/PathTraversal.ql') } ],
+    ['envref.pl:9'],
+    'a key of a %ENV hash reference reaches open()');
+is_deeply([ sort @{ locations($env_db, 'ql/perl/security/RegexInjection.ql') } ],
+    ['envref.pl:14'],
+    'a key of a %ENV hash reference reaches qr//');
+$env_db->finish;
+
 # At file scope it still reads @ARGV.
 my $argv_tmp = File::Temp->newdir(CLEANUP => 1);
 my $argv_db = CodeQL4Perl::Database->create("$argv_tmp", overwrite => 1);
@@ -320,6 +353,119 @@ CodeQL4Perl::Taint->new(db => $argv_db)->run;
 is(scalar @{ $argv_db->select_all('SELECT id FROM taint_flows') }, 1,
     'a file-scope shift is still command line input');
 $argv_db->finish;
+
+# $1, $2 and higher are copies of the variable the match ran on, including a
+# hash or array element.  A pattern anchored at both ends captures nothing
+# untrusted, so the copies are clean; an unanchored pattern can capture part of
+# an untrusted value, so the taint follows the capture to the sink.
+my $cap_tmp = File::Temp->newdir(CLEANUP => 1);
+
+my $cap_tainted_db
+    = CodeQL4Perl::Database->create("$cap_tmp/tainted", overwrite => 1);
+my $cap_tainted_ex = CodeQL4Perl::Extractor->new(db => $cap_tainted_db);
+$cap_tainted_db->begin;
+$cap_tainted_ex->extract_source('capture-unanchored.pl', <<'END');
+my $raw = $ENV{QUERY};
+$raw =~ /(\w+)/;
+my $rc = $1;
+system($rc);
+END
+$cap_tainted_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_tainted_db)->run;
+is_deeply(locations($cap_tainted_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-unanchored.pl:4'],
+    'a value captured by an unanchored match stays tainted');
+$cap_tainted_db->finish;
+
+my $cap_clean_db
+    = CodeQL4Perl::Database->create("$cap_tmp/clean", overwrite => 1);
+my $cap_clean_ex = CodeQL4Perl::Extractor->new(db => $cap_clean_db);
+$cap_clean_db->begin;
+$cap_clean_ex->extract_source('capture-anchored.pl', <<'END');
+my $code = $ENV{COUNTRY};
+if ($code =~ /^(\w+)-(\w+)$/) {
+    my $cc = $1;
+    system($cc);
+    system($2);
+}
+END
+$cap_clean_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_clean_db)->run;
+is_deeply(locations($cap_clean_db, 'ql/perl/security/CommandInjection.ql'),
+    [], 'a value captured by an anchored match stops being tainted');
+$cap_clean_db->finish;
+
+# Every capture group copies what the match ran on, not only the first.
+my $cap2_db
+    = CodeQL4Perl::Database->create("$cap_tmp/second", overwrite => 1);
+my $cap2_ex = CodeQL4Perl::Extractor->new(db => $cap2_db);
+$cap2_db->begin;
+$cap2_ex->extract_source('capture-second.pl', <<'END');
+my $raw = $ENV{QUERY};
+$raw =~ /(\w+)=(\w+)/;
+my $value = $2;
+system($value);
+END
+$cap2_db->commit;
+CodeQL4Perl::Taint->new(db => $cap2_db)->run;
+is_deeply(locations($cap2_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-second.pl:4'],
+    'a value captured by $2 of an unanchored match stays tainted');
+$cap2_db->finish;
+
+# The match target can be a hash or array element: the capture copies that slot.
+my $cap_hash_db
+    = CodeQL4Perl::Database->create("$cap_tmp/hash", overwrite => 1);
+my $cap_hash_ex = CodeQL4Perl::Extractor->new(db => $cap_hash_db);
+$cap_hash_db->begin;
+$cap_hash_ex->extract_source('capture-hash.pl', <<'END');
+my %slot;
+$slot{cmd} = $ENV{QUERY};
+$slot{cmd} =~ /(\w+)/;
+system($1);
+END
+$cap_hash_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_hash_db)->run;
+is_deeply(locations($cap_hash_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-hash.pl:4'],
+    'a capture from a hash element keeps the slot\'s taint');
+$cap_hash_db->finish;
+
+my $cap_array_db
+    = CodeQL4Perl::Database->create("$cap_tmp/array", overwrite => 1);
+my $cap_array_ex = CodeQL4Perl::Extractor->new(db => $cap_array_db);
+$cap_array_db->begin;
+$cap_array_ex->extract_source('capture-array.pl', <<'END');
+my @slot;
+$slot[0] = $ENV{QUERY};
+$slot[0] =~ /(\w+)/;
+system($1);
+END
+$cap_array_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_array_db)->run;
+is_deeply(locations($cap_array_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-array.pl:4'],
+    'a capture from an array element keeps the slot\'s taint');
+$cap_array_db->finish;
+
+# The pattern can be a constant held in a variable, as in
+# `Readonly my $RE => qr/(\w+)/;` followed by `$x =~ $RE`.
+my $cap_var_db
+    = CodeQL4Perl::Database->create("$cap_tmp/varpattern", overwrite => 1);
+my $cap_var_ex = CodeQL4Perl::Extractor->new(db => $cap_var_db);
+$cap_var_db->begin;
+$cap_var_ex->extract_source('capture-varpattern.pl', <<'END');
+Readonly my $PATTERN => qr/(\w+)/;
+my $raw = $ENV{QUERY};
+$raw =~ $PATTERN;
+system($1);
+END
+$cap_var_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_var_db)->run;
+is_deeply(locations($cap_var_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-varpattern.pl:4'],
+    'a capture from a constant pattern in a variable stays tainted');
+$cap_var_db->finish;
 
 $db->finish;
 $clean->finish;

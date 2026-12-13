@@ -13,7 +13,9 @@ Perl source --> extractor --> relational database --> taint analysis --> queries
 * It **extracts** a Perl program into a relational database of AST nodes,
   scopes, variables, assignments, calls and string interpolations.
 * It **tracks taint** interprocedurally from sources (CGI parameters, `%ENV`,
-  `@ARGV`, standard input) to dangerous sinks. Option-parser fills
+  `@ARGV`, standard input) to dangerous sinks. `%ENV` stays a source when a
+  subroutine hands `\%ENV` on as a hash reference and the caller reads a key
+  from it. Option-parser fills
   (`GetOptions('file=s' => \$file)`) and loop variables over a tainted list
   carry the taint too, so `open($file)` after `--file` is reported.
 * It **evaluates QL-style queries** written against those facts, in a small
@@ -368,7 +370,9 @@ sub body or file).
 A work-list dataflow over the extracted facts:
 
 * **Sources**: `param()`/`getParam()` calls, `$ENV{...}`, `@ARGV`, `<STDIN>`
-  and `<>`.
+  and `<>`. A reference to it counts too: in `return $self->{_env} || \%ENV;`
+  the `\%ENV` makes the returned hash reference untrusted, so a key read from
+  it (`$self->_env->{HTTP_USER_AGENT}`) carries the taint on.
 * **Sinks**: each sink kind in the table above, at the specific argument that
   is dangerous (three-argument `open` is only a path sink; two-argument `open`
   is also a shell sink; `system` takes a shell only with one argument).
@@ -389,7 +393,8 @@ A work-list dataflow over the extracted facts:
   HTML escapers (`encode_entities`, `escapeHTML`, ...) protect none of these
   sinks and are not sanitisers. Anchored validation guards such as
   `if ($name =~ /^\d+$/)` clear the variable from the guard onwards, for every
-  kind.
+  kind. A capture is not a sanitiser: `$1`, `$2` and higher copy the matched
+  variable, so they are tainted unless the pattern is anchored at both ends.
 * **Propagation**: through assignments, string interpolation, list
   construction (`push`), scalar dereferences, and through calls - either a
   user subroutine's `return` statements, or an unknown call passing its
@@ -431,7 +436,7 @@ AST node plus a kind and a description:
 
 | Step kind | Meaning |
 |---|---|
-| `source` | where the untrusted value enters (`param()`, `%ENV`, `@ARGV`, stdin) |
+| `source` | where the untrusted value enters (`param()`, `%ENV` or `\%ENV`, `@ARGV`, stdin) |
 | `assignment` | the variable that carries the value (`assigned to $dir`) |
 | `interpolation` | the value is interpolated into a string (`$dir is interpolated into a string`) |
 | `argument` | the value is passed to a call (`passed as argument 1 to run_command()`) |
@@ -633,6 +638,16 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   serialised file are not followed. Reading a file (`<$fh>`, `read_file`) is
   not a source, so data deserialised from disk is not tracked, and a postfix
   loop (`system($_) for @ARGV`) does not taint `$_`.
+* **A capture follows the variable it matched.** `$1`, `$2` and higher are each
+  recorded as a copy of the variable the match ran on, including a hash or
+  array element target such as `$h{k} =~ /re/`. An unanchored pattern such as
+  `$x =~ /(\w+)/` can capture part of an untrusted value, so the capture stays
+  tainted and a sink it reaches is reported. A pattern anchored at both ends
+  such as `if ($x =~ /^(\w+)$/)` captures nothing untrusted, so the capture is
+  clean. The pattern can be a constant held in a variable (`my $RE =
+  qr/(\w+)/; $x =~ $RE`), which gets the same rule; a variable whose value is
+  not a constant pattern is not followed. Only capture groups are followed:
+  `@-`/`@+` are not.
 * **A curated sanitiser and source list** (see above) rather than an open
   model: extend `%SANITIZER` (name to the sink kinds it clears, `'*'` for all),
   `%SOURCE_CALL` and `@SINKS` in `lib/CodeQL4Perl/Extractor.pm` to teach it
@@ -646,13 +661,18 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-468 assertions across thirty-one files: the interpolation scanner, the
+476 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
 kept in the hash slot it was stored in, a tainted subscript key not
 tainting the value it selects, and a value read through a tainted container
-(`$ENV{...}`, `$ARGV[0]`) still tainting), the
+(`$ENV{...}`, `$ARGV[0]`), and a key read from a `\%ENV` hash reference that a
+sub returns reaching `open()` and `qr//`, still tainting, `$1` and `$2`
+following the variable they matched, a value captured by an unanchored pattern
+staying tainted while one captured by an anchored pattern stays clean, a
+match on a hash or array element such as `$h{k}` following that slot, and a
+constant pattern held in a variable treated like the literal), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
@@ -698,7 +718,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,595 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,771 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

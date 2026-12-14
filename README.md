@@ -647,9 +647,8 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   clean. The pattern can be a constant held in a variable (`my $RE =
   qr/(\w+)/; $x =~ $RE`), which gets the same rule, resolved in the scope of
   the match, so two subs can each name their own `$RE`. A `Readonly my $RE =>
-  qr/.../` pattern is resolved by name, so it is followed only when the file
-  gives that name one pattern: two scopes that each declare `Readonly my $RE`
-  are not followed, and a capture through either one is not reported. A
+  qr/.../` declaration is followed the same way: it declares its variable in
+  its own scope, so two scopes that each declare one use their own pattern. A
   variable whose value is not a constant pattern is not followed. Only capture
   groups are followed: `@-`/`@+` are not.
 * **A curated sanitiser and source list** (see above) rather than an open
@@ -679,7 +678,7 @@ match on a hash or array element such as `$h{k}` following that slot, and a
 constant pattern held in a variable treated like the literal, two same-named
 patterns in different subs each used in its own scope, and a validating
 pattern in a variable clearing the value it matched, a `Readonly` pattern
-named in two scopes not being followed), the
+declared in each of two same-named scopes, each used in its own scope), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
@@ -725,7 +724,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,826 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,874 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

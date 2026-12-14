@@ -419,6 +419,12 @@ sub _visit_statement {
     my $snode = $self->_node('Statement', $stmt, parent => $parent,
         value => $self->_text($stmt));
 
+    # `Readonly my $RE => qr/.../` declares a lexical and gives it the pattern,
+    # so its matches use the pattern of this scope, like a plain `my` one.
+    if (my $readonly = _readonly_declaration(\@els)) {
+        return $self->_visit_readonly($readonly, $stmt, $snode, $ctx);
+    }
+
     if (my $op_index = _find_assign_op(\@els)) {
         return $self->_assignment(\@els, $op_index, $snode, $ctx);
     }
@@ -573,6 +579,49 @@ sub _visit_declaration {
     for my $d (@declared) {
         $self->_record_assignment($d, $rhs, $op, $snode, $ctx);
     }
+    return 1;
+}
+
+# `Readonly my $RE => qr/.../` is not a PPI declaration: it is a plain
+# statement that names `Readonly`, then `my`, the variable and `=>`.  Returns
+# the declaration parts, or undef for any other statement.
+sub _readonly_declaration {
+    my ($els) = @_;
+    my @real = _significant(@$els);
+    return undef unless @real == 5;
+    return undef unless $real[0]->isa('PPI::Token::Word')
+        && $real[0]->content eq 'Readonly';
+    return undef unless $real[1]->isa('PPI::Token::Word')
+        && ($real[1]->content eq 'my' || $real[1]->content eq 'state');
+    return undef unless $real[2]->isa('PPI::Token::Symbol');
+    return undef unless $real[3]->isa('PPI::Token::Operator')
+        && $real[3]->content eq '=>';
+    return {
+        type    => $real[1]->content,
+        sym     => $real[2],
+        pattern => $real[4],
+    };
+}
+
+# A `Readonly` declaration assigns its pattern, so record it like `my $RE =
+# qr/.../`: one lexical, one assignment, and the pattern keyed by that lexical.
+sub _visit_readonly {
+    my ($self, $decl, $stmt, $parent, $ctx) = @_;
+
+    my $snode = $self->_node('Declaration', $stmt, parent => $parent,
+        name => 'readonly', value => $self->_text($stmt));
+    my ($vnode, $vid) = $self->_declare_var($decl->{sym}, $decl->{type},
+        $snode, $ctx);
+
+    my $rhs = $self->_region([ $decl->{pattern} ], $snode, $ctx);
+    $self->_record_assignment({
+        name => $decl->{sym}->content, node => $vnode, var => $vid,
+        sym => $decl->{sym},
+    }, $rhs, '=>', $snode, $ctx) if defined $vid;
+
+    my $body = _literal_pattern($decl->{pattern});
+    $self->{pattern_by_vid}{$vid} = $body
+        if defined $vid && defined $body;
     return 1;
 }
 
@@ -2215,10 +2264,9 @@ sub _literal_pattern {
 }
 
 # The constant pattern a name resolves to at this point in the file.  A `my`
-# variable is a different pattern in each scope, so the pattern of the nearest
-# declaration wins.  The per-name scan is used only when the file names the
-# pattern once: that covers `Readonly my $RE => qr/.../`, where the extractor
-# declares no lexical, and a declaration below its match.
+# or `Readonly my` variable is a different pattern in each scope, so the
+# pattern of the nearest declaration wins.  The per-name scan is used only when
+# the file names the pattern once, which covers a declaration below its match.
 sub _constant_pattern {
     my ($self, $name, $line) = @_;
 

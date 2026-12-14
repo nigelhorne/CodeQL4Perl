@@ -70,11 +70,47 @@ cd ~/my-perl-project
 </p>
 
 <h2>GitHub Actions</h2>
+<h3>The workflow, copied or called</h3>
 <p>
-	This workflow analyses the repository on every push and pull request and
-	uploads the SARIF. It checks out CodeQL4Perl into <code>.codeql4perl</code>
-	next to the project and keeps the fact database out of the workspace with
-	<code>$RUNNER_TEMP</code>.
+	<code>.github/workflows/codeql4perl.yml</code> in this repository is the
+	workflow, and it runs as it is. Copy it into
+	<code>.github/workflows/</code> of the repository to analyse:
+</p>
+<pre><code>curl -fsSL -o .github/workflows/codeql4perl.yml \
+  https://raw.githubusercontent.com/nigelhorne/CodeQL4Perl/master/.github/workflows/codeql4perl.yml</code></pre>
+<p>
+	It then scans that repository on every push and every pull request, and on
+	a manual run, with no other file and no edit. The Perl version is an input
+	of the manual run; the default is 5.42.
+</p>
+<p>
+	The run gates on <code>.github/codeql4perl-baseline.sarif</code> when that
+	file exists. Without it the run reports its findings, passes, and holds the
+	SARIF as a <code>codeql4perl-baseline</code> artifact: review it, keep the
+	deliberate findings, and commit it under that name. After that, a finding
+	the file does not list fails the job. The whole tree is scanned,
+	<code>t/</code> included, so a test fixture that looks like a finding is
+	accepted in the baseline rather than skipped. This repository is the one
+	exception: its test corpus is deliberately vulnerable, so the job does not
+	run here and <code>ci.yml</code> analyses <code>lib/</code> instead.
+</p>
+<p>
+	A repository that prefers to follow the analyser as it changes keeps no
+	copy and calls the same file instead:
+</p>
+<pre><code>jobs:
+  scan:
+    uses: nigelhorne/CodeQL4Perl/.github/workflows/codeql4perl.yml@master
+    permissions:
+      contents: read
+      security-events: write</code></pre>
+
+<h3>Writing the steps yourself</h3>
+<p>
+	This workflow does the same job by hand: it analyses the repository on
+	every push and pull request and uploads the SARIF. It checks out CodeQL4Perl
+	into <code>.codeql4perl</code> next to the project and keeps the fact
+	database out of the workspace with <code>$RUNNER_TEMP</code>.
 </p>
 <pre><code>name: Perl security analysis
 

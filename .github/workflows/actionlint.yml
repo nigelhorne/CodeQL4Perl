@@ -10,8 +10,9 @@
 # changes with the image turns a green run red without a commit.
 #
 # It matters more here than in most repositories: ci.yml runs the test suite,
-# and codeql4perl.yml is called by other repositories' CI, so a workflow that
-# does not parse breaks their builds as well.  The files are found rather than
+# and codeql4perl.yml is called by other repositories' CI - or copied into
+# one, where the copy is the whole scan - so a workflow that does not parse
+# breaks their builds as well.  The files are found rather than
 # listed, so a workflow added later is covered without being added here.
 name: Workflow lint
 

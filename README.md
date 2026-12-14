@@ -129,11 +129,48 @@ GitHub code scanning.
 
 ### GitHub Actions
 
-The workflow below analyses the repository on every push and pull request and
-uploads the SARIF to the **Security > Code scanning** tab. It checks out
-CodeQL4Perl into `.codeql4perl` next to the project, pins it by commit so the
-analyser version is reproducible, and keeps the fact database out of the
-workspace with `$RUNNER_TEMP`.
+#### The workflow, copied or called
+
+`.github/workflows/codeql4perl.yml` in this repository is the workflow, and it
+runs as it is. Copy it into `.github/workflows/` of the repository to analyse:
+
+```sh
+curl -fsSL -o .github/workflows/codeql4perl.yml \
+  https://raw.githubusercontent.com/nigelhorne/CodeQL4Perl/master/.github/workflows/codeql4perl.yml
+```
+
+It then scans that repository on every push and every pull request, and on a
+manual run, with no other file and no edit. The Perl version is an input of
+the manual run; the default is 5.42.
+
+The run gates on `.github/codeql4perl-baseline.sarif` when that file exists.
+Without it the run reports its findings, passes, and holds the SARIF as a
+`codeql4perl-baseline` artifact: review it, keep the deliberate findings, and
+commit it under that name. After that, a finding the file does not list fails
+the job. The whole tree is scanned, `t/` included, so a test fixture that
+looks like a finding is accepted in the baseline rather than skipped. This
+repository is the one exception: its test corpus is deliberately vulnerable,
+so the job does not run here and `ci.yml` analyses `lib/` instead.
+
+A repository that prefers to follow the analyser as it changes keeps no copy
+and calls the same file instead:
+
+```yaml
+jobs:
+  scan:
+    uses: nigelhorne/CodeQL4Perl/.github/workflows/codeql4perl.yml@master
+    permissions:
+      contents: read
+      security-events: write
+```
+
+#### Writing the steps yourself
+
+The workflow below does the same job by hand: it analyses the repository on
+every push and pull request and uploads the SARIF to the **Security > Code
+scanning** tab. It checks out CodeQL4Perl into `.codeql4perl` next to the
+project, pins it by commit so the analyser version is reproducible, and keeps
+the fact database out of the workspace with `$RUNNER_TEMP`.
 
 ```yaml
 name: Perl security analysis

@@ -1,5 +1,14 @@
 ---
-# Taint analysis for a Perl repository, as a workflow other repositories call:
+# Taint analysis for a Perl repository, as one file that works in two ways.
+#
+# Copy it into .github/workflows/ of any repository and it needs no other file
+# and no edit: the push and pull-request triggers scan that repository.
+#
+#   curl -fsSL -o .github/workflows/codeql4perl.yml \
+#     https://raw.githubusercontent.com/nigelhorne/CodeQL4Perl/master/.github/workflows/codeql4perl.yml
+#
+# Or call it, so one copy of the logic serves many repositories and a fix
+# reaches all of them without a commit in each:
 #
 #   jobs:
 #     scan:
@@ -10,18 +19,30 @@
 #       with:
 #         perl-version: "5.40"   # optional, the default is 5.42
 #
-# The caller owns the trigger and the permissions; the scan, the gate, the run
-# summary and the baseline handling live here once, so a fix reaches every
-# consumer instead of the copies that drift apart.  The Perl is an input so a
-# consumer keeps scanning with the Perl it tests with.
+# A caller owns the trigger and grants the permissions; a copy carries its own
+# trigger and grants its own.  The Perl version is an input both ways - from
+# the caller, or from the manual run's form - so a repository scans with the
+# Perl it tests with.
 #
-# The calling repository is checked out into source/ (in a called workflow the
-# plain actions/checkout checks out the caller), so its baseline is
-# source/.github/codeql4perl-baseline.sarif; a consumer without one gets its
-# findings reported and offered as a baseline artifact instead of a failed job.
+# The scanned repository is checked out into source/ (a plain
+# actions/checkout checks out the repository that holds this file, or the
+# caller of it), so its baseline is source/.github/codeql4perl-baseline.sarif;
+# a repository without one gets its findings reported and offered as a baseline
+# artifact instead of a failed job.
 name: CodeQL4Perl
 
 "on":
+  # No branch filter: a copy runs on every branch of whatever repository holds
+  # it, whichever name that repository gives its branches.
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      perl-version:
+        description: Perl to install and scan with
+        required: false
+        type: string
+        default: "5.42"
   workflow_call:
     inputs:
       perl-version:
@@ -31,7 +52,9 @@ name: CodeQL4Perl
         default: "5.42"
 
 # A called workflow can only narrow the caller's token: both of these have to
-# be granted by the caller as well.
+# be granted by the caller as well.  A copy grants its own; a pull request from
+# a fork still gets a read-only token, so the upload step below skips it rather
+# than failing the run.
 permissions:
   contents: read
   # upload-sarif needs this to open alerts, not just attach a file.
@@ -45,6 +68,14 @@ jobs:
     runs-on: ubuntu-latest
     name: Taint analysis
     timeout-minutes: 20
+    # This one repository is the exception.  Its test corpus is deliberately
+    # vulnerable: a whole-tree scan here reports 61 findings in t/fixtures*,
+    # every one of them asserted by the test suite, so accepting them in the
+    # baseline would bury the accepted findings in lib/ and need a refresh
+    # each time a fixture is added.  ci.yml analyses lib/ against that
+    # baseline instead.  A copy of this file carries no such exception: the
+    # repository name differs, so the job runs and scans the whole tree.
+    if: ${{ github.repository != 'nigelhorne/CodeQL4Perl' }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -60,7 +91,9 @@ jobs:
       - name: Setup Perl
         uses: shogo82148/actions-setup-perl@v1
         with:
-          perl-version: ${{ inputs.perl-version }}
+          # The input is empty when a push or pull request starts the file, so
+          # it carries the same default as the two input declarations above.
+          perl-version: ${{ inputs.perl-version || '5.42' }}
 
       - name: Install CodeQL4Perl
         run: cpanm -iqn --installdeps --notest ./codeql4perl
@@ -248,9 +281,17 @@ jobs:
 
       # Holds back until a baseline exists, so the first run's findings are
       # reviewed before any of them opens an alert, and needs a SARIF to
-      # upload: with none, the failed Analyze step is the only failure.
+      # upload: with none, the failed Analyze step is the only failure.  A pull
+      # request from a fork gets a read-only token whatever permissions say, and
+      # upload-sarif fails without one, so the gate above stays the whole check
+      # there.
       - name: Upload SARIF to code scanning
-        if: always() && steps.gate.outputs.bootstrap != '1' && hashFiles('codeql4perl.sarif') != ''
+        if: >-
+          always()
+          && steps.gate.outputs.bootstrap != '1'
+          && hashFiles('codeql4perl.sarif') != ''
+          && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: codeql4perl.sarif

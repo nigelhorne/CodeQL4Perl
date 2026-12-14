@@ -419,8 +419,9 @@ sub _visit_statement {
     my $snode = $self->_node('Statement', $stmt, parent => $parent,
         value => $self->_text($stmt));
 
-    # `Readonly my $RE => qr/.../` declares a lexical and gives it the pattern,
-    # so its matches use the pattern of this scope, like a plain `my` one.
+    # `Readonly my $RE => qr/.../` (also `Readonly::Scalar`) declares a
+    # lexical and gives it the pattern, so its matches use the pattern of this
+    # scope, like a plain `my` one.
     if (my $readonly = _readonly_declaration(\@els)) {
         return $self->_visit_readonly($readonly, $stmt, $snode, $ctx);
     }
@@ -583,14 +584,15 @@ sub _visit_declaration {
 }
 
 # `Readonly my $RE => qr/.../` is not a PPI declaration: it is a plain
-# statement that names `Readonly`, then `my`, the variable and `=>`.  Returns
-# the declaration parts, or undef for any other statement.
+# statement that names `Readonly`, then `my`, the variable and `=>`.  The
+# qualified spelling `Readonly::Scalar` arrives as one word token.  Returns the
+# declaration parts, or undef for any other statement.
 sub _readonly_declaration {
     my ($els) = @_;
     my @real = _significant(@$els);
     return undef unless @real == 5;
     return undef unless $real[0]->isa('PPI::Token::Word')
-        && $real[0]->content eq 'Readonly';
+        && $real[0]->content =~ /^Readonly(?:::\w+)?$/;
     return undef unless $real[1]->isa('PPI::Token::Word')
         && ($real[1]->content eq 'my' || $real[1]->content eq 'state');
     return undef unless $real[2]->isa('PPI::Token::Symbol');

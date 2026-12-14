@@ -147,7 +147,7 @@ make clean   # remove the demo database and results.sarif</code></pre>
 <h2>Tests</h2>
 <pre><code>prove -Ilib t</code></pre>
 <p>
-	479 assertions across thirty-one test files: the interpolation scanner,
+	480 assertions across thirty-one test files: the interpolation scanner,
 	the extractor's facts, the taint analysis and every query against a
 	vulnerable fixture (all expected findings, and no findings for safe patterns
 	such as <code>quotemeta</code>, bound SQL parameters, validated input,
@@ -163,8 +163,9 @@ make clean   # remove the demo database and results.sarif</code></pre>
 	following that slot, a constant pattern held in a variable treated like the
 	literal, two same-named patterns in different subs each used in its own
 	scope, a validating pattern in a variable clearing the value it matched,
-	and a <code>Readonly</code> pattern in each of two same-named scopes used
-	in its own scope),
+	and a <code>Readonly</code> pattern and its <code>Readonly::Scalar</code>
+	spelling each declared in two same-named scopes and used in its own
+	scope),
 	the recorded dataflow paths, the query language, all four output
 	formats including SARIF <code>codeFlows</code>, lexical scoping, option
 	values from <code>GetOptions</code> reaching sinks, cross-file and
@@ -201,9 +202,10 @@ make clean   # remove the demo database and results.sarif</code></pre>
 	held in a variable (<code>my $RE = qr/(\w+)/; $x =~ $RE</code>), which
 	gets the same rule, resolved in the scope of the match, so two subs can
 	each name their own <code>$RE</code>. A
-	<code>Readonly my $RE =&gt; qr/.../</code> declaration is followed the same
-	way: it declares its variable in its own scope, so two scopes that each
-	declare one use their own pattern. A pattern anchored at both ends,
+	<code>Readonly my $RE =&gt; qr/.../</code> or
+	<code>Readonly::Scalar my $RE =&gt; qr/.../</code> declaration is followed
+	the same way: it declares its variable in its own scope, so two scopes that
+	each declare one use their own pattern. A pattern anchored at both ends,
 	such as <code>if ($x =~ /^(\w+)$/)</code>, captures nothing untrusted, so
 	the capture is clean. An unanchored pattern, such as
 	<code>$x =~ /(\w+)/</code>, can capture part of an untrusted value, so the

@@ -8,8 +8,12 @@
  * @tags security external/cwe/cwe-798
  */
 
-from Assignment a, StringLiteral s
+from Assignment a, StringLiteral s, Node n
 where a.value = s.node
+  and n.id = s.node
+  // A pattern compiled with qr// is not a secret: a name such as
+  // $API_KEY_RE usually holds the shape of a valid key, not a key.
+  and n.kind != "RegexLiteral"
   and length(s.value) >= 4
   and (
         (matches(a.name, "^[^@%]")

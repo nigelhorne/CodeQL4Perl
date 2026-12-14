@@ -63,14 +63,14 @@ bin/codeql4perl database analyze perl-db --fail-on-findings
 codeql4perl: found 3 Perl file(s) in t/fixtures
 Created CodeQL4Perl database at /tmp/q4p-e2e
   files              3
-  lines              142
-  nodes              414
+  lines              145
+  nodes              418
   subs               3
-  calls              52
-  strings            47
+  calls              53
+  strings            48
   taint_flows        15
   taint sources      10
-  taint sinks        30
+  taint sinks        31
 ```
 
 `database analyze` prints one block per query - what the query looks for and how
@@ -89,7 +89,7 @@ vulnerable/app.pl:13:1: error: Shell command injection: 'CGI/form parameter' com
 perl/metrics - Database metrics
   Not a finding: counts of the facts extracted from the source tree.
   m.name  m.value
-  assignments  28
+  assignments  29
   ...
 
 Found 20 result(s) in 2 file(s) from 11 query/queries. 10 of 10 security queries reported findings.
@@ -264,7 +264,7 @@ the one the baseline recorded. It works with every output format, and
 | `perl/regex-injection` | Tainted data compiled with `qr//` | 1333/730 | warning |
 | `perl/unsafe-deserialization` | Tainted data passed to `Storable::thaw`, `YAML::Load`, ... | 502 | error |
 | `perl/insecure-randomness` | `rand`/`srand` generating tokens, passwords, salts, keys | 338 | warning |
-| `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values | 798 | error |
+| `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values; a `qr//` pattern is not a value, so it is not reported | 798 | error |
 | `perl/world-writable-file` | `chmod` with `0777`, `0666` and similar modes | 732 | warning |
 | `perl/metrics` | Database statistics (a `metric` query, not a finding) | - | - |
 
@@ -647,10 +647,11 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   clean. The pattern can be a constant held in a variable (`my $RE =
   qr/(\w+)/; $x =~ $RE`), which gets the same rule, resolved in the scope of
   the match, so two subs can each name their own `$RE`. A `Readonly my $RE =>
-  qr/.../` declaration is followed the same way: it declares its variable in
-  its own scope, so two scopes that each declare one use their own pattern. A
-  variable whose value is not a constant pattern is not followed. Only capture
-  groups are followed: `@-`/`@+` are not.
+  qr/.../` or `Readonly::Scalar my $RE => qr/.../` declaration is followed
+  the same way: it declares its variable in its own scope, so two scopes that
+  each declare one use their own pattern. A variable whose value is not a
+  constant pattern is not followed. Only capture groups are followed: `@-`/`@+`
+  are not.
 * **A curated sanitiser and source list** (see above) rather than an open
   model: extend `%SANITIZER` (name to the sink kinds it clears, `'*'` for all),
   `%SOURCE_CALL` and `@SINKS` in `lib/CodeQL4Perl/Extractor.pm` to teach it
@@ -664,7 +665,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-479 assertions across thirty-one files: the interpolation scanner, the
+480 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -677,8 +678,9 @@ staying tainted while one captured by an anchored pattern stays clean, a
 match on a hash or array element such as `$h{k}` following that slot, and a
 constant pattern held in a variable treated like the literal, two same-named
 patterns in different subs each used in its own scope, and a validating
-pattern in a variable clearing the value it matched, a `Readonly` pattern
-declared in each of two same-named scopes, each used in its own scope), the
+pattern in a variable clearing the value it matched, a `Readonly` pattern and
+its `Readonly::Scalar` spelling each declared in two same-named scopes and
+used in its own scope), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in
@@ -724,7 +726,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,874 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,876 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

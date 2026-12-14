@@ -193,7 +193,9 @@
 <p>
 	A password, secret, key or token assigned a literal value. This one is a
 	pattern query, not a taint query: it looks at the assignment itself, so
-	there is no flow to show and no sink to suppress.
+	there is no flow to show and no sink to suppress. A pattern built with
+	<code>qr//</code> is not a value, so a variable such as
+	<code>$API_KEY_RE</code> that holds one is not reported.
 </p>
 
 <h3><code>perl/world-writable-file</code></h3>

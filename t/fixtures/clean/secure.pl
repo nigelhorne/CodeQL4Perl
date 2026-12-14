@@ -41,3 +41,6 @@ printf("%s\n", $name);
 
 my $row = $cgi->param('row');
 print "row: $row\n";
+
+# A regex named after a key describes the shape of a key, not a key.
+my $api_key_re = qr/^[A-Za-z0-9_\-]{1,128}\z/;

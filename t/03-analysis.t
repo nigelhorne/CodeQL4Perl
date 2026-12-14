@@ -539,6 +539,33 @@ is_deeply(locations($ro_dup_db, 'ql/perl/security/CommandInjection.ql'),
     'each sub follows its own Readonly pattern');
 $ro_dup_db->finish;
 
+# `Readonly::Scalar` is the common qualified spelling and declares the same
+# per-scope pattern.
+my $ro_scalar_db
+    = CodeQL4Perl::Database->create("$cap_tmp/readonly-scalar", overwrite => 1);
+my $ro_scalar_ex = CodeQL4Perl::Extractor->new(db => $ro_scalar_db);
+$ro_scalar_db->begin;
+$ro_scalar_ex->extract_source('capture-readonly-scalar.pl', <<'END');
+sub capture {
+    Readonly::Scalar my $RE => qr/(\w+)/;
+    my $raw = $ENV{QUERY};
+    $raw =~ $RE;
+    system($1);
+}
+sub validate {
+    Readonly::Scalar my $RE => qr/^[\w-]+\z/;
+    my $raw = $ENV{USER};
+    return 1 if $raw =~ $RE;
+    return 0;
+}
+END
+$ro_scalar_db->commit;
+CodeQL4Perl::Taint->new(db => $ro_scalar_db)->run;
+is_deeply(locations($ro_scalar_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-readonly-scalar.pl:5'],
+    'each sub follows its own Readonly::Scalar pattern');
+$ro_scalar_db->finish;
+
 $db->finish;
 $clean->finish;
 done_testing();

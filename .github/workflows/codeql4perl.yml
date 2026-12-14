@@ -29,6 +29,15 @@
 # caller of it), so its baseline is source/.github/codeql4perl-baseline.sarif;
 # a repository without one gets its findings reported and offered as a baseline
 # artifact instead of a failed job.
+#
+# Two more files are optional and belong to the scanned repository.
+# source/.github/codeql4perl-exclude lists the paths to skip, as regular
+# expressions, one per line, with # starting a comment.  Each line is passed
+# to --exclude, and a repository without the file scans everything.
+# source/.github/codeql4perl-perl-version chooses the Perl to scan with: its
+# first line that is not blank or a comment.  A version given to the run - a
+# caller's with:, or the manual form's box - wins over the file, and 5.42 is
+# the last resort.
 name: CodeQL4Perl
 
 "on":
@@ -39,17 +48,15 @@ name: CodeQL4Perl
   workflow_dispatch:
     inputs:
       perl-version:
-        description: Perl to install and scan with
+        description: Perl to install and scan with (empty: the repository's file, else 5.42)
         required: false
         type: string
-        default: "5.42"
   workflow_call:
     inputs:
       perl-version:
-        description: Perl to install and scan with
+        description: Perl to install and scan with (empty: the repository's file, else 5.42)
         required: false
         type: string
-        default: "5.42"
 
 # A called workflow can only narrow the caller's token: both of these have to
 # be granted by the caller as well.  A copy grants its own; a pull request from
@@ -68,14 +75,6 @@ jobs:
     runs-on: ubuntu-latest
     name: Taint analysis
     timeout-minutes: 20
-    # This one repository is the exception.  Its test corpus is deliberately
-    # vulnerable: a whole-tree scan here reports 61 findings in t/fixtures*,
-    # every one of them asserted by the test suite, so accepting them in the
-    # baseline would bury the accepted findings in lib/ and need a refresh
-    # each time a fixture is added.  ci.yml analyses lib/ against that
-    # baseline instead.  A copy of this file carries no such exception: the
-    # repository name differs, so the job runs and scans the whole tree.
-    if: ${{ github.repository != 'nigelhorne/CodeQL4Perl' }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -88,22 +87,78 @@ jobs:
           repository: nigelhorne/CodeQL4Perl
           path: codeql4perl
 
+      # The Perl to scan with, in the order that lets a copy choose without an
+      # edit: a value given to the run (a caller's with:, or the manual form's
+      # box), then the scanned repository's own
+      # source/.github/codeql4perl-perl-version, then 5.42.  The version is
+      # read in a step rather than an expression, so the file is read once and
+      # a version the setup action cannot install fails here with a message
+      # that names the file.
+      - name: Choose Perl version
+        id: perl
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.perl-version }}
+        run: |
+          set -eu
+          version=${REQUESTED:-}
+          version_file=source/.github/codeql4perl-perl-version
+          if [ -z "$version" ] && [ -f "$version_file" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+              line=${line%%#*}
+              line=${line#"${line%%[![:space:]]*}"}
+              line=${line%"${line##*[![:space:]]}"}
+              if [ -n "$line" ]; then
+                version=$line
+                break
+              fi
+            done < "$version_file"
+          fi
+          version=${version:-5.42}
+          if ! printf '%s\n' "$version" | grep -Eq '^5\.[0-9]+(\.[0-9]+)?$'; then
+            echo "::error title=CodeQL4Perl::'$version' is not a Perl 5 version"
+            exit 1
+          fi
+          echo "Scanning with Perl $version"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
       - name: Setup Perl
         uses: shogo82148/actions-setup-perl@v1
         with:
-          # The input is empty when a push or pull request starts the file, so
-          # it carries the same default as the two input declarations above.
-          perl-version: ${{ inputs.perl-version || '5.42' }}
+          perl-version: ${{ steps.perl.outputs.version }}
 
       - name: Install CodeQL4Perl
         run: cpanm -iqn --installdeps --notest ./codeql4perl
 
-      # t/ is scanned too, so test fixtures appear as findings; they are
-      # accepted in the baseline rather than skipped.
+      # t/ is scanned too, so test fixtures appear as findings unless the
+      # scanned repository asks for them to be skipped.  It asks with an
+      # optional .github/codeql4perl-exclude of its own: one regular
+      # expression per line, a trailing # comment and the spaces around the
+      # expression dropped.  Every expression becomes one --exclude, and with
+      # no file the whole tree is scanned.
       - name: Build database
+        shell: bash
         run: |
+          set -eu
+          exclude_file=source/.github/codeql4perl-exclude
+          exclude_args=()
+          exclude_patterns=()
+          if [ -f "$exclude_file" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+              line=${line%%#*}
+              line=${line#"${line%%[![:space:]]*}"}
+              line=${line%"${line##*[![:space:]]}"}
+              if [ -n "$line" ]; then
+                exclude_patterns+=("$line")
+                exclude_args+=(--exclude "$line")
+              fi
+            done < "$exclude_file"
+            printf 'Skipping %s path(s) listed in %s:\n' \
+              "${#exclude_patterns[@]}" "$exclude_file"
+            printf '  %s\n' "${exclude_patterns[@]}"
+          fi
           perl codeql4perl/bin/codeql4perl database create perl-db \
-            --source-root source --quiet
+            --source-root source --quiet ${exclude_args[@]+"${exclude_args[@]}"}
 
       - name: Analyze
         run: |

@@ -80,19 +80,33 @@ cd ~/my-perl-project
   https://raw.githubusercontent.com/nigelhorne/CodeQL4Perl/master/.github/workflows/codeql4perl.yml</code></pre>
 <p>
 	It then scans that repository on every push and every pull request, and on
-	a manual run, with no other file and no edit. The Perl version is an input
-	of the manual run; the default is 5.42.
+	a manual run, with no other file and no edit.
+</p>
+<p>
+	The Perl version comes from the first of three sources that gives one: a
+	value passed to the run (a caller's <code>with:</code>, or the manual
+	run's box), then the optional
+	<code>.github/codeql4perl-perl-version</code> in the scanned repository,
+	then 5.42. The file holds the version on its first line that is not blank
+	or a comment, so a repository that tests with an older Perl scans with it
+	and needs no copy of its own.
 </p>
 <p>
 	The run gates on <code>.github/codeql4perl-baseline.sarif</code> when that
 	file exists. Without it the run reports its findings, passes, and holds the
 	SARIF as a <code>codeql4perl-baseline</code> artifact: review it, keep the
 	deliberate findings, and commit it under that name. After that, a finding
-	the file does not list fails the job. The whole tree is scanned,
-	<code>t/</code> included, so a test fixture that looks like a finding is
-	accepted in the baseline rather than skipped. This repository is the one
-	exception: its test corpus is deliberately vulnerable, so the job does not
-	run here and <code>ci.yml</code> analyses <code>lib/</code> instead.
+	the file does not list fails the job.
+</p>
+<p>
+	The whole tree is scanned, <code>t/</code> included. A repository that
+	wants paths left out owns <code>.github/codeql4perl-exclude</code>: one
+	regular expression per line, matched against the absolute path of each
+	file, with text after <code>#</code> ignored and each expression passed to
+	<code>--exclude</code>. No such file means nothing is skipped. This
+	repository has one: its test corpus is deliberately vulnerable, so the file
+	skips <code>t/</code>, and the three accepted findings in <code>lib/</code>
+	are in the baseline that <code>ci.yml</code> reads too.
 </p>
 <p>
 	A repository that prefers to follow the analyser as it changes keeps no

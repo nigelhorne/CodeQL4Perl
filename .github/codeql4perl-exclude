@@ -1,0 +1,12 @@
+# Paths that .github/workflows/codeql4perl.yml leaves out of the scan.
+#
+# One regular expression per line, matched against the absolute path of each
+# file; text after # is a comment, as is a blank line.  Every expression
+# becomes one --exclude argument.
+#
+# This repository's test corpus is deliberately vulnerable: t/fixtures* holds
+# the programs the queries look for, and the test suite asserts that each one
+# is found.  Scanning them here would report 61 findings that nobody triages,
+# so they are skipped.  The three findings in lib/ are accepted in
+# .github/codeql4perl-baseline.sarif.
+/t/

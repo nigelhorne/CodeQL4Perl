@@ -140,17 +140,28 @@ curl -fsSL -o .github/workflows/codeql4perl.yml \
 ```
 
 It then scans that repository on every push and every pull request, and on a
-manual run, with no other file and no edit. The Perl version is an input of
-the manual run; the default is 5.42.
+manual run, with no other file and no edit.
+
+The Perl version comes from the first of three sources that gives one: a
+value passed to the run (a caller's `with:`, or the manual run's box), then
+the optional `.github/codeql4perl-perl-version` in the scanned repository,
+then 5.42. The file holds the version on its first line that is not blank or
+a comment, so a repository that tests with an older Perl scans with it and
+needs no copy of its own.
 
 The run gates on `.github/codeql4perl-baseline.sarif` when that file exists.
 Without it the run reports its findings, passes, and holds the SARIF as a
 `codeql4perl-baseline` artifact: review it, keep the deliberate findings, and
 commit it under that name. After that, a finding the file does not list fails
-the job. The whole tree is scanned, `t/` included, so a test fixture that
-looks like a finding is accepted in the baseline rather than skipped. This
-repository is the one exception: its test corpus is deliberately vulnerable,
-so the job does not run here and `ci.yml` analyses `lib/` instead.
+the job.
+
+The whole tree is scanned, `t/` included. A repository that wants paths left
+out owns `.github/codeql4perl-exclude`: one regular expression per line,
+matched against the absolute path of each file, with text after `#` ignored
+and each expression passed to `--exclude`. No such file means nothing is
+skipped. This repository has one: its test corpus is deliberately vulnerable,
+so the file skips `t/`, and the three accepted findings in `lib/` are in the
+baseline that `ci.yml` reads too.
 
 A repository that prefers to follow the analyser as it changes keeps no copy
 and calls the same file instead:
@@ -768,9 +779,11 @@ reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`
 (`CodeQL4Perl/QL.pm:212`). An analysis against the checked-in
-`.github/codeql4perl-baseline.sarif` reports none, because that file lists
-these three. Every one is a file the tool is asked to read or
-write by the person running it, not a value from a remote request. The SQL
+`.github/codeql4perl-baseline.sarif`, run from the repository root as CI does
+(`--source-root . --include '/lib/' --exclude '/t/'`), reports none, because
+that file lists these three with paths like `lib/CodeQL4Perl/CLI.pm`. Every
+one is a file the tool is asked to read or write by the person running it,
+not a value from a remote request. The SQL
 prepared in `CodeQL4Perl/Engine.pm:50` is not reported: it is assembled from
 relation, variable and column names checked against the schema plus `?`
 placeholders, and the taint that reaches the query object sits in its `file`

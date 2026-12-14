@@ -25,7 +25,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 34,
@@ -46,7 +46,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 41,
@@ -67,13 +67,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 26,
-                                          "endLine" : 343,
+                                          "endLine" : 340,
                                           "startColumn" : 22,
-                                          "startLine" : 343
+                                          "startLine" : 340
                                        }
                                     }
                                  },
@@ -88,13 +88,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 38,
-                                          "endLine" : 390,
+                                          "endLine" : 387,
                                           "startColumn" : 34,
-                                          "startLine" : 390
+                                          "startLine" : 387
                                        }
                                     }
                                  },
@@ -109,13 +109,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 22,
-                                          "endLine" : 408,
+                                          "endLine" : 405,
                                           "startColumn" : 17,
-                                          "startLine" : 408
+                                          "startLine" : 405
                                        }
                                     }
                                  },
@@ -130,13 +130,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 28,
-                                          "endLine" : 410,
+                                          "endLine" : 407,
                                           "startColumn" : 23,
-                                          "startLine" : 410
+                                          "startLine" : 407
                                        }
                                     }
                                  },
@@ -152,13 +152,13 @@
                   {
                      "physicalLocation" : {
                         "artifactLocation" : {
-                           "uri" : "CodeQL4Perl/CLI.pm"
+                           "uri" : "lib/CodeQL4Perl/CLI.pm"
                         },
                         "region" : {
                            "endColumn" : 9,
-                           "endLine" : 410,
+                           "endLine" : 407,
                            "startColumn" : 5,
-                           "startLine" : 410
+                           "startLine" : 407
                         }
                      }
                   }
@@ -167,8 +167,8 @@
                   "text" : "Path traversal: user input '%opt' controls the file path used by open()"
                },
                "partialFingerprints" : {
-                  "codeql4perl/v1" : "0e6185f3b7238892dc1319531362eacf",
-                  "primaryLocationLineHash" : "0e6185f3b7238892dc1319531362eacf:1"
+                  "codeql4perl/v1" : "3b8cd71f045d384797dc78cbaf184d4a",
+                  "primaryLocationLineHash" : "3b8cd71f045d384797dc78cbaf184d4a:1"
                },
                "ruleId" : "perl/path-traversal",
                "ruleIndex" : 5
@@ -188,7 +188,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 34,
@@ -209,7 +209,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 41,
@@ -230,13 +230,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 26,
-                                          "endLine" : 343,
+                                          "endLine" : 340,
                                           "startColumn" : 22,
-                                          "startLine" : 343
+                                          "startLine" : 340
                                        }
                                     }
                                  },
@@ -251,13 +251,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 30,
-                                          "endLine" : 395,
+                                          "endLine" : 392,
                                           "startColumn" : 26,
-                                          "startLine" : 395
+                                          "startLine" : 392
                                        }
                                     }
                                  },
@@ -272,13 +272,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 31,
-                                          "endLine" : 435,
+                                          "endLine" : 450,
                                           "startColumn" : 24,
-                                          "startLine" : 435
+                                          "startLine" : 450
                                        }
                                     }
                                  },
@@ -293,13 +293,13 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 34,
-                                          "endLine" : 437,
+                                          "endLine" : 452,
                                           "startColumn" : 27,
-                                          "startLine" : 437
+                                          "startLine" : 452
                                        }
                                     }
                                  },
@@ -315,13 +315,13 @@
                   {
                      "physicalLocation" : {
                         "artifactLocation" : {
-                           "uri" : "CodeQL4Perl/CLI.pm"
+                           "uri" : "lib/CodeQL4Perl/CLI.pm"
                         },
                         "region" : {
                            "endColumn" : 13,
-                           "endLine" : 437,
+                           "endLine" : 452,
                            "startColumn" : 9,
-                           "startLine" : 437
+                           "startLine" : 452
                         }
                      }
                   }
@@ -330,8 +330,8 @@
                   "text" : "Path traversal: user input '%opt' controls the file path used by open()"
                },
                "partialFingerprints" : {
-                  "codeql4perl/v1" : "30b4b324fdd8808586c6422d3b307952",
-                  "primaryLocationLineHash" : "30b4b324fdd8808586c6422d3b307952:1"
+                  "codeql4perl/v1" : "bbf193e7c525f013f6b1ca639ff58681",
+                  "primaryLocationLineHash" : "bbf193e7c525f013f6b1ca639ff58681:1"
                },
                "ruleId" : "perl/path-traversal",
                "ruleIndex" : 5
@@ -351,7 +351,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 30,
@@ -372,7 +372,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 37,
@@ -393,7 +393,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 31,
@@ -414,7 +414,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/CLI.pm"
+                                          "uri" : "lib/CodeQL4Perl/CLI.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 60,
@@ -435,7 +435,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/QL.pm"
+                                          "uri" : "lib/CodeQL4Perl/QL.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 22,
@@ -456,7 +456,7 @@
                                     },
                                     "physicalLocation" : {
                                        "artifactLocation" : {
-                                          "uri" : "CodeQL4Perl/QL.pm"
+                                          "uri" : "lib/CodeQL4Perl/QL.pm"
                                        },
                                        "region" : {
                                           "endColumn" : 28,
@@ -478,7 +478,7 @@
                   {
                      "physicalLocation" : {
                         "artifactLocation" : {
-                           "uri" : "CodeQL4Perl/QL.pm"
+                           "uri" : "lib/CodeQL4Perl/QL.pm"
                         },
                         "region" : {
                            "endColumn" : 9,
@@ -493,8 +493,8 @@
                   "text" : "Path traversal: user input '@argv' controls the file path used by open()"
                },
                "partialFingerprints" : {
-                  "codeql4perl/v1" : "87edbdc175be24aea6f60cfaa26e8bb8",
-                  "primaryLocationLineHash" : "87edbdc175be24aea6f60cfaa26e8bb8:1"
+                  "codeql4perl/v1" : "22424ebff974527ca502c931741a77df",
+                  "primaryLocationLineHash" : "22424ebff974527ca502c931741a77df:1"
                },
                "ruleId" : "perl/path-traversal",
                "ruleIndex" : 5

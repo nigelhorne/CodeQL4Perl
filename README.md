@@ -646,9 +646,12 @@ tags; SARIF output with rules, regions, severity and fingerprints.
   such as `if ($x =~ /^(\w+)$/)` captures nothing untrusted, so the capture is
   clean. The pattern can be a constant held in a variable (`my $RE =
   qr/(\w+)/; $x =~ $RE`), which gets the same rule, resolved in the scope of
-  the match, so two subs can each name their own `$RE`; a variable whose value
-  is not a constant pattern is not followed. Only capture groups are followed:
-  `@-`/`@+` are not.
+  the match, so two subs can each name their own `$RE`. A `Readonly my $RE =>
+  qr/.../` pattern is resolved by name, so it is followed only when the file
+  gives that name one pattern: two scopes that each declare `Readonly my $RE`
+  are not followed, and a capture through either one is not reported. A
+  variable whose value is not a constant pattern is not followed. Only capture
+  groups are followed: `@-`/`@+` are not.
 * **A curated sanitiser and source list** (see above) rather than an open
   model: extend `%SANITIZER` (name to the sink kinds it clears, `'*'` for all),
   `%SOURCE_CALL` and `@SINKS` in `lib/CodeQL4Perl/Extractor.pm` to teach it
@@ -662,7 +665,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-478 assertions across thirty-one files: the interpolation scanner, the
+479 assertions across thirty-one files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -675,7 +678,8 @@ staying tainted while one captured by an anchored pattern stays clean, a
 match on a hash or array element such as `$h{k}` following that slot, and a
 constant pattern held in a variable treated like the literal, two same-named
 patterns in different subs each used in its own scope, and a validating
-pattern in a variable clearing the value it matched), the
+pattern in a variable clearing the value it matched, a `Readonly` pattern
+named in two scopes not being followed), the
 recorded dataflow paths (ordered, source-first, sink-last, with argument and
 parameter hops), the query language and its error messages, all four output
 formats including SARIF `codeFlows`, lexical scoping (same-named variables in

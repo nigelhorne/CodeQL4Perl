@@ -512,6 +512,34 @@ is_deeply(locations($san_var_db, 'ql/perl/security/CommandInjection.ql'), [],
     'a validating pattern in a variable clears the value it matched');
 $san_var_db->finish;
 
+# The limit: a `Readonly` pattern is resolved by name, so a file that writes
+# the same name in two scopes has no single body to use.  The match is then
+# not followed and the capture through it is not reported.  A `my` pattern is
+# keyed by its variable and does not have this blind spot (the test above).
+my $ro_dup_db
+    = CodeQL4Perl::Database->create("$cap_tmp/readonly-dup", overwrite => 1);
+my $ro_dup_ex = CodeQL4Perl::Extractor->new(db => $ro_dup_db);
+$ro_dup_db->begin;
+$ro_dup_ex->extract_source('capture-readonly-dup.pl', <<'END');
+sub capture {
+    Readonly my $RE => qr/(\w+)/;
+    my $raw = $ENV{QUERY};
+    $raw =~ $RE;
+    system($1);
+}
+sub validate {
+    Readonly my $RE => qr/^[\w-]+\z/;
+    my $raw = $ENV{USER};
+    return 1 if $raw =~ $RE;
+    return 0;
+}
+END
+$ro_dup_db->commit;
+CodeQL4Perl::Taint->new(db => $ro_dup_db)->run;
+is_deeply(locations($ro_dup_db, 'ql/perl/security/CommandInjection.ql'), [],
+    'two Readonly patterns of the same name are not followed');
+$ro_dup_db->finish;
+
 $db->finish;
 $clean->finish;
 done_testing();

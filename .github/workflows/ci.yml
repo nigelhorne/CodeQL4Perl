@@ -55,3 +55,27 @@ jobs:
             --source-root . --include '/lib/' --exclude '/t/' --overwrite
           perl bin/codeql4perl database analyze "$RUNNER_TEMP/perl-db" \
             --baseline .github/codeql4perl-baseline.sarif --fail-on-findings
+
+  copies:
+    name: Workflow copies are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # Every repository known to hold a copy of
+      # .github/workflows/codeql4perl.yml.  A new copy belongs in this list,
+      # or this job cannot report that it has fallen behind.
+      - name: Check out the repositories that hold a copy
+        env:
+          COPIES: Database-BI CGI-Lingua CGI-Info Test-Which
+        run: |
+          set -eu
+          mkdir copies
+          for repo in $COPIES; do
+            git clone --quiet --depth 1 \
+              "https://github.com/nigelhorne/$repo.git" "copies/$repo"
+          done
+
+      - name: Report copies that no longer match
+        run: perl tools/check-workflow-copies copies/*

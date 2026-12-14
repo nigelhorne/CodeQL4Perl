@@ -1,0 +1,142 @@
+#!/usr/bin/env perl
+# Report copies of .github/workflows/codeql4perl.yml that no longer match this
+# repository's file.  A repository named on the command line must hold a copy;
+# with no argument the checkouts beside this one that hold a copy are
+# compared.  The exit status is 1 when any copy differs, so CI can gate on it.
+use strict;
+use warnings;
+
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+use File::Spec;
+use FindBin ();
+
+my $RELATIVE = File::Spec->catfile('.github', 'workflows', 'codeql4perl.yml');
+
+sub usage {
+    print <<"USAGE";
+Usage: tools/check-workflow-copies [repository ...]
+
+Compares <repository>/$RELATIVE with the file in this repository, byte for
+byte.  A repository given here must hold a copy.  With no argument, the
+checkouts beside this one that hold a copy are compared instead.
+
+Exit status is 1 when a copy differs or a named repository has none.
+USAGE
+    return;
+}
+
+if (grep { $_ eq '--help' or $_ eq '-h' } @ARGV) {
+    usage();
+    exit 0;
+}
+
+my $canonical = abs_path(
+    File::Spec->catfile($FindBin::RealBin, File::Spec->updir, $RELATIVE));
+die "check-workflow-copies: cannot read $canonical: $!\n" unless -r $canonical;
+
+my $want = slurp($canonical);
+
+# The repository beside this one, for each checkout that holds a copy.
+sub sibling_roots {
+    my ($file) = @_;
+    my $own = dirname(dirname(dirname($file)));
+    my $parent = dirname($own);
+
+    opendir my $dh, $parent or die "check-workflow-copies: $parent: $!\n";
+    my @names = sort grep { !/^\.\.?$/ } readdir $dh;
+    closedir $dh;
+
+    my @roots;
+    for my $name (@names) {
+        my $root = File::Spec->catdir($parent, $name);
+        next unless -d $root;
+        next if File::Spec->canonpath($root) eq File::Spec->canonpath($own);
+        push @roots, $root if -f File::Spec->catfile($root, $RELATIVE);
+    }
+    return @roots;
+}
+
+my @explicit = @ARGV;
+my @roots = @explicit ? @explicit : sibling_roots($canonical);
+
+unless (@roots) {
+    print "No copies found beside $canonical\n";
+    exit 0;
+}
+
+my $matches = 0;
+my $missing = 0;
+my @broken;
+for my $root (@roots) {
+    my $path = File::Spec->catfile($root, $RELATIVE);
+    unless (-f $path) {
+        $missing++;
+        print "MISSING $root has no $RELATIVE\n";
+        next;
+    }
+
+    my $got = slurp($path);
+    if ($got eq $want) {
+        $matches++;
+        print "match   $root\n";
+        next;
+    }
+
+    my ($line, $here, $there) = first_difference($want, $got);
+    push @broken, $root;
+    print "DIFFERS $root, first at line $line\n";
+    printf "  %s: %s\n", 'here', shorten($here);
+    printf "  %s: %s\n", 'copy', shorten($there);
+}
+
+my $count = scalar @roots;
+printf "\n%s compared: %d match, %d differ, %d missing\n",
+    $count == 1 ? '1 copy' : "$count copies",
+    $matches, scalar @broken, $missing;
+
+if (@broken or (@explicit and $missing)) {
+    print "\nA copy is out of date or missing.  Copy the file over each one:\n";
+    printf "  cp %s %s/%s\n", $canonical, '<repository>', $RELATIVE;
+    exit 1;
+}
+
+print "\nEvery copy matches $canonical\n";
+exit 0;
+
+# ---------------------------------------------------------------------------
+
+sub slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path
+        or die "check-workflow-copies: cannot read $path: $!\n";
+    binmode $fh;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return defined $text ? $text : '';
+}
+
+# The first line the two files disagree on, with both versions of it.
+sub first_difference {
+    my ($here, $there) = @_;
+    my @here  = split /\n/, $here,  -1;
+    my @there = split /\n/, $there, -1;
+
+    my $last = $#here > $#there ? $#here : $#there;
+    for my $i (0 .. $last) {
+        my $a = $here[$i]  // '';
+        my $b = $there[$i] // '';
+        return ($i + 1, $a, $b) if $a ne $b;
+    }
+    # Same lines, so the two differ in bytes the split does not show, such as
+    # a missing final newline.
+    return (scalar(@here), '(same lines)', '(different bytes)');
+}
+
+sub shorten {
+    my ($line) = @_;
+    $line =~ s/\r\z//;
+    $line = '(end of file)' unless length $line;
+    return length $line > 90 ? substr($line, 0, 87) . '...' : $line;
+}

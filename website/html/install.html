@@ -147,7 +147,7 @@ make clean   # remove the demo database and results.sarif</code></pre>
 <h2>Tests</h2>
 <pre><code>prove -Ilib t</code></pre>
 <p>
-	480 assertions across thirty-one test files: the interpolation scanner,
+	496 assertions across thirty-two test files: the interpolation scanner,
 	the extractor's facts, the taint analysis and every query against a
 	vulnerable fixture (all expected findings, and no findings for safe patterns
 	such as <code>quotemeta</code>, bound SQL parameters, validated input,
@@ -171,7 +171,9 @@ make clean   # remove the demo database and results.sarif</code></pre>
 	values from <code>GetOptions</code> reaching sinks, cross-file and
 	package-qualified calls, class method dispatch through <code>new</code> and
 	<code>bless</code>, per-sink-kind sanitisers, sink argument positions,
-	inline suppression comments, baseline matching, the CLI end to end, and this
+	inline suppression comments, baseline matching, the CLI end to end, that a
+	checkout's copied workflow still matches this repository's file (a match, an
+	edit, a missing final newline and a named repository with no copy), and this
 	README's figures checked against the tool: the self-scan of
 	<code>lib/</code> (its line count, findings and their locations), the sample
 	<code>database create</code> and <code>database analyze</code> output in the

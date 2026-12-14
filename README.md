@@ -163,6 +163,13 @@ skipped. This repository has one: its test corpus is deliberately vulnerable,
 so the file skips `t/`, and the three accepted findings in `lib/` are in the
 baseline that `ci.yml` reads too.
 
+Every copy must match this file. `tools/check-workflow-copies` compares the
+checkouts beside this one, or the repositories you name, with the file here,
+and exits 1 when a copy differs or a named repository has none. `ci.yml`
+clones the repositories known to hold a copy and runs the same check, so a fix
+here cannot miss one of them. A repository that starts using a copy belongs in
+that list, and in the `COPIES` value of the `copies` job.
+
 A repository that prefers to follow the analyser as it changes keeps no copy
 and calls the same file instead:
 
@@ -713,7 +720,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-480 assertions across thirty-one files: the interpolation scanner, the
+496 assertions across thirty-two files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -761,7 +768,9 @@ passing its argument through when the project defines a sub of that name while
 a library method of a name the project never defines still does, SARIF
 baselines matching findings whose lines moved (including two identical
 findings, with their code flows staying aligned) and findings whose reported
-dataflow witness changed, the CLI end to end, and this README's figures checked
+dataflow witness changed, the CLI end to end, that a checkout's copied workflow
+still matches this repository's file (a match, an edit, a missing final newline
+and a named repository with no copy), and this README's figures checked
 against the tool: the self-scan of `lib/` (its line count, findings and their
 locations), the sample `database create` and `database analyze` output in this
 README and on the website's index page, the relations table in this README and

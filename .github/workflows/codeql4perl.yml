@@ -17,12 +17,12 @@
 #         contents: read
 #         security-events: write
 #       with:
-#         perl-version: "5.40"   # optional, the default is 5.42
+#         perl-version: "5.40"   # optional; empty uses the file below, else 5.42
 #
 # A caller owns the trigger and grants the permissions; a copy carries its own
-# trigger and grants its own.  The Perl version is an input both ways - from
-# the caller, or from the manual run's form - so a repository scans with the
-# Perl it tests with.
+# trigger and grants its own.  The Perl version is a value both ways - from
+# the caller, or from the manual run's form - or from the scanned
+# repository's own file, described below.
 #
 # The scanned repository is checked out into source/ (a plain
 # actions/checkout checks out the repository that holds this file, or the
@@ -48,13 +48,13 @@ name: CodeQL4Perl
   workflow_dispatch:
     inputs:
       perl-version:
-        description: Perl to install and scan with (empty: the repository's file, else 5.42)
+        description: "Perl to install and scan with (empty: the repository's file, else 5.42)"
         required: false
         type: string
   workflow_call:
     inputs:
       perl-version:
-        description: Perl to install and scan with (empty: the repository's file, else 5.42)
+        description: "Perl to install and scan with (empty: the repository's file, else 5.42)"
         required: false
         type: string
 

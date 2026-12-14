@@ -109,6 +109,15 @@ cd ~/my-perl-project
 	are in the baseline that <code>ci.yml</code> reads too.
 </p>
 <p>
+	Every copy must match this file. <code>tools/check-workflow-copies</code>
+	compares the checkouts beside this one, or the repositories you name, with
+	the file here, and exits 1 when a copy differs or a named repository has
+	none. <code>ci.yml</code> clones the repositories known to hold a copy and
+	runs the same check, so a fix here cannot miss one of them. A repository
+	that starts using a copy belongs in that list, and in the
+	<code>COPIES</code> value of the <code>copies</code> job.
+</p>
+<p>
 	A repository that prefers to follow the analyser as it changes keeps no
 	copy and calls the same file instead:
 </p>

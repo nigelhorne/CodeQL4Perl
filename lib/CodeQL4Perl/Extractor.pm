@@ -1201,11 +1201,15 @@ sub _region {
                     (_line_col($el))[0]);
                 if (defined $pat) {
                     my ($target, $thandle) = _match_target(\@els, $i);
-                    if ($target && $self->_apply_match($target, $thandle,
-                        $pat, $node, $ctx)) {
+                    my $match = $target && $self->_apply_match($target, $thandle,
+                        $pat, $node, $ctx);
+                    if (defined $match && $match eq 'validate') {
                         $info->{sanitized} = 1;
                         $info->{sanitizes} = _kinds_union(
                             $info->{sanitizes}, '*');
+                    }
+                    elsif (defined $match && $match eq 'anchored') {
+                        $self->_drop_match_ref($info, $target);
                     }
                 }
             }
@@ -1293,6 +1297,8 @@ sub _region {
             push @{ $info->{refs} }, @{ $rinfo->{refs} };
             push @{ $info->{calls} }, @{ $rinfo->{calls} };
             $info->{value} //= $rinfo->{node};
+            $self->_drop_match_ref($info, $rinfo->{clean_target})
+                if $rinfo->{clean_target};
             if ($rinfo->{sanitized}) {
                 $info->{sanitized} = 1;
                 $info->{sanitizes} = _kinds_union($info->{sanitizes}, $rinfo->{sanitizes});
@@ -1613,10 +1619,21 @@ sub _record_call {
         }
     }
 
+    # `map { quotemeta($_) } @list` runs every element through the sanitiser,
+    # so the map result is clean for the kinds the sanitiser clears.
+    my $map_sanitizes;
+    if (!$is_method && $name eq 'map' && @$args) {
+        $map_sanitizes = $self->_map_sanitizer($args->[0]);
+    }
+
     my @arg_infos;
     my $pos = 0;
     for my $arg_els (@$args) {
         my $info = $self->_arg_region($arg_els, $node, $a{ctx});
+        if (defined $map_sanitizes) {
+            $info->{sanitized} = 1;
+            $info->{sanitizes} = _kinds_union($info->{sanitizes}, $map_sanitizes);
+        }
         push @arg_infos, $info;
         my $arg_id = $self->{db}->insert('call_args', {
             call         => $call_id,
@@ -1682,6 +1699,36 @@ sub _record_option_values {
         }
     }
     return $count;
+}
+
+# The sanitiser kinds a `map` block clears, or undef.  Only a block whose sole
+# statement is a sanitiser call on `$_` (or bare `quotemeta`, which uses `$_`)
+# counts: `map { quotemeta($_) } @list` or `map { quotemeta } @list`.
+sub _map_sanitizer {
+    my ($self, $els) = @_;
+    my @real = _significant(@{ $els || [] });
+    return undef unless @real && $real[0]->isa('PPI::Structure::Block');
+
+    my @stmts = grep { $_->isa('PPI::Statement') } $real[0]->schildren;
+    return undef unless @stmts == 1;
+    my @body = _significant($stmts[0]->schildren);
+    return undef unless @body;
+
+    my $word = $body[0];
+    return undef unless $word->isa('PPI::Token::Word');
+    my $kinds = sanitizer_kinds($word->content);
+    return undef unless defined $kinds;
+    return $kinds if @body == 1;
+    return undef unless @body == 2;
+
+    my $arg = $body[1];
+    my @arg_els = $arg->isa('PPI::Structure::List')
+        ? _significant($self->_structure_elements($arg))
+        : ($arg);
+    return undef unless @arg_els == 1;
+    return $kinds if $arg_els[0]->isa('PPI::Token::Magic')
+        && $arg_els[0]->content eq '$_';
+    return undef;
 }
 
 # Like _region, but for one call argument.  Handles `my $fh` declarations in
@@ -2133,16 +2180,21 @@ sub _regex_token {
 
     # A match on a literal pattern changes the variable it ran on, as does a
     # match on a constant pattern held in a variable.
-    my $sanitized = 0;
+    my ($target, $match);
     if ($prefix eq '' or $prefix eq 'm') {
-        my ($target, $handle) = _match_target($els, $i);
-        $sanitized = $self->_apply_match($target, $handle, $body, $node, $ctx)
+        my $handle;
+        ($target, $handle) = _match_target($els, $i);
+        $match = $self->_apply_match($target, $handle, $body, $node, $ctx)
             if $target;
     }
+    my $validates = defined $match && $match eq 'validate';
+    my $anchored  = defined $match && $match eq 'anchored';
 
-    # A validation guard is not tied to one kind of sink.
+    # A validation guard is not tied to one kind of sink.  An anchored match
+    # makes only its result clean, so the caller drops the target's ref.
     return { node => $node, refs => \@refs, calls => \@calls,
-        sanitized => $sanitized, sanitizes => $sanitized ? '*' : undef };
+        sanitized => $validates, sanitizes => $validates ? '*' : undef,
+        clean_target => $anchored ? $target : undef };
 }
 
 # What a match does to the variable it ran on.  A restrictive anchored check
@@ -2165,9 +2217,12 @@ sub _apply_match {
             var => $vid, file => $self->{file_id}, line => $line,
             node => $node, reason => 'anchored pattern match',
         });
-        return 1;
+        return 'validate';
     }
-    return 0 if _is_anchored_pattern($body);
+    # An anchored match can only capture the whole value, so its result and
+    # any list-assigned capture are clean.  The target itself is not validated
+    # for later uses, so the match region drops the target's read ref instead.
+    return 'anchored' if _is_anchored_pattern($body);
 
     my ($tref, $vid) = $self->_var_ref($target, $node, $ctx, $handle, 'read');
     return 0 unless defined $vid;
@@ -2183,6 +2238,25 @@ sub _apply_match {
         $self->_refs('assignment', $id,
             [ { var => $vid, node => $tref, kind => 'variable' } ]);
         $self->{counts}{assignments}++;
+    }
+    return 0;
+}
+
+# An anchored match is clean, so the variable it matched is not a value the
+# expression carries.  Remove its read ref from the region; any other ref in
+# the expression still taints it.
+sub _drop_match_ref {
+    my ($self, $info, $target) = @_;
+    return 0 unless $target;
+    my ($line) = _line_col($target);
+    my $vid = $self->_vid($target->content, line => $line);
+    return 0 unless defined $vid;
+    my $refs = $info->{refs} ||= [];
+    for (my $i = $#$refs; $i >= 0; $i--) {
+        next unless defined $refs->[$i]{var} && $refs->[$i]{var} == $vid;
+        next unless ($refs->[$i]{kind} // 'variable') eq 'variable';
+        splice(@$refs, $i, 1);
+        return 1;
     }
     return 0;
 }

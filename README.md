@@ -720,7 +720,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-496 assertions across thirty-two files: the interpolation scanner, the
+504 assertions across thirty-two files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -729,7 +729,11 @@ tainting the value it selects, and a value read through a tainted container
 (`$ENV{...}`, `$ARGV[0]`), and a key read from a `\%ENV` hash reference that a
 sub returns reaching `open()` and `qr//`, still tainting, `$1` and `$2`
 following the variable they matched, a value captured by an unanchored pattern
-staying tainted while one captured by an anchored pattern stays clean, a
+staying tainted while one captured by an anchored pattern stays clean and a
+list assignment from an anchored match stays clean (even with an `or die`
+message that interpolates the input) while an unanchored one stays tainted and
+an unrelated tainted value in the same expression still reports, `quotemeta`
+inside a `map` block clearing only the kinds it protects, a
 match on a hash or array element such as `$h{k}` following that slot, and a
 constant pattern held in a variable treated like the literal, two same-named
 patterns in different subs each used in its own scope, and a validating
@@ -783,7 +787,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,876 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,954 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

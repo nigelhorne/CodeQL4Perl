@@ -395,6 +395,74 @@ is_deeply(locations($cap_clean_db, 'ql/perl/security/CommandInjection.ql'),
     [], 'a value captured by an anchored match stops being tainted');
 $cap_clean_db->finish;
 
+# `my ($path) = $raw =~ /\A(...)\z/` is the same clean anchored capture in
+# list assignment form, even when the guard's message interpolates the input.
+my $cap_list_db
+    = CodeQL4Perl::Database->create("$cap_tmp/list", overwrite => 1);
+my $cap_list_ex = CodeQL4Perl::Extractor->new(db => $cap_list_db);
+$cap_list_db->begin;
+$cap_list_ex->extract_source('capture-list.pl', <<'END');
+sub read_file {
+    my ($safe_path) = $ENV{QUERY} =~ /\A([^\x00\r\n]+)\z/
+        or die "Invalid path '$ENV{QUERY}'\n";
+    open(my $fh, '<:raw', $safe_path) or die "Cannot open $safe_path: $!\n";
+}
+END
+$cap_list_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_list_db)->run;
+is_deeply(locations($cap_list_db, 'ql/perl/security/PathTraversal.ql'),
+    [], 'a list-assigned capture from an anchored match is clean');
+$cap_list_db->finish;
+
+# The same list assignment with an unanchored pattern stays tainted.
+my $cap_list_bad_db
+    = CodeQL4Perl::Database->create("$cap_tmp/list-bad", overwrite => 1);
+my $cap_list_bad_ex = CodeQL4Perl::Extractor->new(db => $cap_list_bad_db);
+$cap_list_bad_db->begin;
+$cap_list_bad_ex->extract_source('capture-list-bad.pl', <<'END');
+my ($unsafe) = $ENV{QUERY} =~ /([^\x00\r\n]+)/;
+open(my $fh, '<', $unsafe) or die;
+END
+$cap_list_bad_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_list_bad_db)->run;
+is_deeply(locations($cap_list_bad_db, 'ql/perl/security/PathTraversal.ql'),
+    ['capture-list-bad.pl:2'],
+    'a list-assigned capture from an unanchored match stays tainted');
+$cap_list_bad_db->finish;
+
+# A constant anchored pattern in a variable gets the same clean result.
+my $cap_const_db
+    = CodeQL4Perl::Database->create("$cap_tmp/list-const", overwrite => 1);
+my $cap_const_ex = CodeQL4Perl::Extractor->new(db => $cap_const_db);
+$cap_const_db->begin;
+$cap_const_ex->extract_source('capture-list-const.pl', <<'END');
+my $SAFE = qr/\A([^\x00\r\n]+)\z/;
+my ($safe) = $ENV{QUERY} =~ $SAFE;
+open(my $fh, '<', $safe) or die;
+END
+$cap_const_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_const_db)->run;
+is_deeply(locations($cap_const_db, 'ql/perl/security/PathTraversal.ql'),
+    [], 'a list-assigned capture from an anchored constant pattern is clean');
+$cap_const_db->finish;
+
+# Dropping the matched variable's ref does not hide another tainted value in
+# the same expression.
+my $cap_mix_db
+    = CodeQL4Perl::Database->create("$cap_tmp/list-mix", overwrite => 1);
+my $cap_mix_ex = CodeQL4Perl::Extractor->new(db => $cap_mix_db);
+$cap_mix_db->begin;
+$cap_mix_ex->extract_source('capture-list-mix.pl', <<'END');
+my $mixed = ($ENV{QUERY} =~ /\A\w+\z/) . $ENV{OTHER};
+system($mixed);
+END
+$cap_mix_db->commit;
+CodeQL4Perl::Taint->new(db => $cap_mix_db)->run;
+is_deeply(locations($cap_mix_db, 'ql/perl/security/CommandInjection.ql'),
+    ['capture-list-mix.pl:2'],
+    'an anchored match does not clean other tainted values in the expression');
+$cap_mix_db->finish;
+
 # Every capture group copies what the match ran on, not only the first.
 my $cap2_db
     = CodeQL4Perl::Database->create("$cap_tmp/second", overwrite => 1);

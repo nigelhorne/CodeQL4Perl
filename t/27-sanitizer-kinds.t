@@ -91,6 +91,25 @@ is_deeply(
     kinds_for('my $p = $x; my $q = $p . $dbh->quote($x); $dbh->do($q);'),
     ['SqlInjection'],
     'a tainted prefix survives a method sanitiser later in the expression');
+
+# A sanitiser inside map applies to every element, so the map's value is clean
+# for the kinds that sanitiser clears.
+is_deeply(
+    kinds_for('my @args = ($x); my $c = join " ", map { quotemeta($_) } @args; system($c);'),
+    [],
+    'quotemeta inside map clears a shell command');
+is_deeply(
+    kinds_for('my @args = ($x); my $c = join " ", map { quotemeta($_) } @args; eval($c);'),
+    ['CodeInjection'],
+    'quotemeta inside map does not clear code injection');
+is_deeply(
+    kinds_for('my @args = ($x); my $c = join " ", map { $_ } @args; system($c);'),
+    ['CommandInjection'],
+    'a map without a sanitiser stays tainted');
+is_deeply(
+    kinds_for('my @args = ($x); my $c = join " ", map { quotemeta($_) . $x } @args; system($c);'),
+    ['CommandInjection'],
+    'a map block with extra tainted data stays tainted');
 $db->finish;
 
 done_testing;

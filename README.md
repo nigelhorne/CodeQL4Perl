@@ -787,7 +787,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,954 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 6,953 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

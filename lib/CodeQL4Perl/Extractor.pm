@@ -1297,8 +1297,7 @@ sub _region {
             push @{ $info->{refs} }, @{ $rinfo->{refs} };
             push @{ $info->{calls} }, @{ $rinfo->{calls} };
             $info->{value} //= $rinfo->{node};
-            $self->_drop_match_ref($info, $rinfo->{clean_target})
-                if $rinfo->{clean_target};
+            $self->_drop_match_ref($info, $rinfo->{clean_target});
             if ($rinfo->{sanitized}) {
                 $info->{sanitized} = 1;
                 $info->{sanitizes} = _kinds_union($info->{sanitizes}, $rinfo->{sanitizes});
@@ -1524,7 +1523,18 @@ sub _split_args {
     my ($self, $els) = @_;
     my @args;
     my @cur;
-    for my $el (_significant(@$els)) {
+    my @sig = _significant(@$els);
+    for my $i (0 .. $#sig) {
+        my $el = $sig[$i];
+        # `map`, `grep` and `sort` take the rest of the list when their
+        # arguments are not in parentheses.  In `join ' ', map { ... } @a,
+        # @b` the comma belongs to map, not to the outer call.
+        if ($el->isa('PPI::Token::Word')
+            && $el->content =~ /^(?:map|grep|sort)$/
+            && !(defined $sig[$i + 1] && $sig[$i + 1]->isa('PPI::Structure::List'))) {
+            push @cur, @sig[$i .. $#sig];
+            last;
+        }
         if ($el->isa('PPI::Token::Operator')
             && ($el->content eq ',' or $el->content eq '=>')) {
             push @args, [@cur];
@@ -1702,8 +1712,8 @@ sub _record_option_values {
 }
 
 # The sanitiser kinds a `map` block clears, or undef.  Only a block whose sole
-# statement is a sanitiser call on `$_` (or bare `quotemeta`, which uses `$_`)
-# counts: `map { quotemeta($_) } @list` or `map { quotemeta } @list`.
+# statement is a sanitiser call on `$_` counts: `map { quotemeta($_) } @list`
+# or `map { quotemeta $_ } @list`.
 sub _map_sanitizer {
     my ($self, $els) = @_;
     my @real = _significant(@{ $els || [] });
@@ -1712,14 +1722,12 @@ sub _map_sanitizer {
     my @stmts = grep { $_->isa('PPI::Statement') } $real[0]->schildren;
     return undef unless @stmts == 1;
     my @body = _significant($stmts[0]->schildren);
-    return undef unless @body;
+    return undef unless @body == 2;
 
     my $word = $body[0];
     return undef unless $word->isa('PPI::Token::Word');
     my $kinds = sanitizer_kinds($word->content);
     return undef unless defined $kinds;
-    return $kinds if @body == 1;
-    return undef unless @body == 2;
 
     my $arg = $body[1];
     my @arg_els = $arg->isa('PPI::Structure::List')
@@ -2188,13 +2196,13 @@ sub _regex_token {
             if $target;
     }
     my $validates = defined $match && $match eq 'validate';
-    my $anchored  = defined $match && $match eq 'anchored';
+    my $clean_target = defined $match && $match eq 'anchored' ? $target : undef;
 
     # A validation guard is not tied to one kind of sink.  An anchored match
     # makes only its result clean, so the caller drops the target's ref.
     return { node => $node, refs => \@refs, calls => \@calls,
         sanitized => $validates, sanitizes => $validates ? '*' : undef,
-        clean_target => $anchored ? $target : undef };
+        clean_target => $clean_target };
 }
 
 # What a match does to the variable it ran on.  A restrictive anchored check
@@ -2204,10 +2212,11 @@ sub _regex_token {
 # both ends can capture part of an untrusted value, so every capture group
 # copies the taint of what it matched: record that as an assignment of $1, $2,
 # and so on.  The target can be a subscript, as in $h{k} =~ /re/, so the read
-# keeps its subscript chain.  Returns true when the match sanitises the target.
+# keeps its subscript chain.  Returns 'validate' when the pattern validates
+# the target, 'anchored' when the match result is clean, or undef.
 sub _apply_match {
     my ($self, $target, $handle, $body, $node, $ctx) = @_;
-    return 0 unless $target;
+    return undef unless $target;
 
     my ($line) = _line_col($target);
 
@@ -2225,7 +2234,7 @@ sub _apply_match {
     return 'anchored' if _is_anchored_pattern($body);
 
     my ($tref, $vid) = $self->_var_ref($target, $node, $ctx, $handle, 'read');
-    return 0 unless defined $vid;
+    return undef unless defined $vid;
 
     for my $n (1 .. _capture_count($body)) {
         my $cap = $self->_vid("\$$n", line => $line);
@@ -2239,7 +2248,7 @@ sub _apply_match {
             [ { var => $vid, node => $tref, kind => 'variable' } ]);
         $self->{counts}{assignments}++;
     }
-    return 0;
+    return undef;
 }
 
 # An anchored match is clean, so the variable it matched is not a value the

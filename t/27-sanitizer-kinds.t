@@ -99,6 +99,10 @@ is_deeply(
     [],
     'quotemeta inside map clears a shell command');
 is_deeply(
+    kinds_for('my @a = ($x); my @b = ($x); my $c = join " ", map { quotemeta($_) } @a, @b; system($c);'),
+    [],
+    'a map keeps its comma-separated list inside another call');
+is_deeply(
     kinds_for('my @args = ($x); my $c = join " ", map { quotemeta($_) } @args; eval($c);'),
     ['CodeInjection'],
     'quotemeta inside map does not clear code injection');

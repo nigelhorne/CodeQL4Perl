@@ -890,7 +890,8 @@ sub _call_tainted {
 
     # `expr or die "..."` is a guard: die never returns, so its message is not
     # a value the expression carries, even when the message interpolates input.
-    return (0) if defined $call->{name} && $call->{name} eq 'die';
+    # A method named die is an ordinary call.
+    return (0) if !$call->{is_method} && ($call->{name} // '') eq 'die';
 
     # Otherwise the call passes its arguments through.
     for my $pos (sort { $a <=> $b } keys %{ $call->{args} }) {

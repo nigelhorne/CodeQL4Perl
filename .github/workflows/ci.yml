@@ -68,7 +68,7 @@ jobs:
       # or this job cannot report that it has fallen behind.
       - name: Check out the repositories that hold a copy
         env:
-          COPIES: Database-BI CGI-Lingua CGI-Info Test-Which
+          COPIES: Database-BI CGI-Lingua CGI-Info Email-Abuse-Investigator Test-Which
         run: |
           set -eu
           mkdir copies

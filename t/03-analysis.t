@@ -309,6 +309,32 @@ is_deeply([ sort @{ locations($slot_db, 'ql/perl/security/HardcodedCredentials.q
     'the credential query reports a literal in a credential-named hash slot');
 $slot_db->finish;
 
+# A credential is a secret value, not a resource locator or a file path, and a
+# literal in a test file under t/ is a fixture rather than a secret.
+my $loc_tmp = File::Temp->newdir(CLEANUP => 1);
+my $loc_db = CodeQL4Perl::Database->create("$loc_tmp", overwrite => 1);
+my $loc_ex = CodeQL4Perl::Extractor->new(db => $loc_db);
+$loc_db->begin;
+$loc_ex->extract_source('locators.pl', <<'END');
+my $secret     = 'path:/private/secret-file.csv';
+my $api_key    = 'table:users';
+my $password   = 'https://example.com/vault';
+my $token      = '/etc/credentials/token';
+my $credential = 'hunter2';
+END
+$loc_ex->extract_source('t/credentials.t', <<'END');
+my $password = 'hunter2';
+my $api_key  = 'AKIAIOSFODNN7EXAMPLE';
+END
+$loc_ex->extract_source('nested/t/fixtures.pl', <<'END');
+my $secret = 'letmein';
+END
+$loc_db->commit;
+is_deeply(locations($loc_db, 'ql/perl/security/HardcodedCredentials.ql'),
+    ['locators.pl:5'],
+    'a locator is not a secret, and a literal in a test file under t/ is not reported');
+$loc_db->finish;
+
 # %ENV stays untrusted when it is handed on as a hash reference: _env
 # returns \%ENV, and a key read from that reference is still user input.
 my $env_tmp = File::Temp->newdir(CLEANUP => 1);

@@ -193,9 +193,11 @@
 <p>
 	A password, secret, key or token assigned a literal value. This one is a
 	pattern query, not a taint query: it looks at the assignment itself, so
-	there is no flow to show and no sink to suppress. A pattern built with
-	<code>qr//</code> is not a value, so a variable such as
-	<code>$API_KEY_RE</code> that holds one is not reported.
+	there is no flow to show. A pattern built with <code>qr//</code> is not a
+	value, so a variable such as <code>$API_KEY_RE</code> that holds one is not
+	reported. A resource locator such as <code>path:/...</code> or a bare file
+	path is not a secret, and a literal in a test file under <code>t/</code> is
+	a fixture, so neither is reported.
 </p>
 
 <h3><code>perl/world-writable-file</code></h3>
@@ -224,27 +226,28 @@
 
 <h2 id="suppressing">Suppressing an accepted finding</h2>
 <p>
-	A sink-based finding can be marked in place with a comment on the sink's
-	line:
+	A finding can be marked in place with a comment on the line it is reported
+	at:
 </p>
 <pre><code>system("ls $dir");   # codeql4perl-ignore [perl/command-injection]</code></pre>
 <p>
 	On a line of its own the comment applies to the next line, which suits a
-	multi-line call, and without a query id it silences every sink-based query
-	on that line:
+	multi-line call, and without a query id it silences every query's finding on
+	that line:
 </p>
 <pre><code># codeql4perl-ignore [perl/path-traversal]
 mkdir($dir);
 
 mkdir($cache);       # codeql4perl-ignore</code></pre>
 <p>
-	Suppression happens during extraction, so a suppressed sink never appears in
-	<code>taint_sinks</code>, <code>taint_flows</code> or any output format. The
-	query id is the one in brackets on each result. Only the sink-based queries
-	are affected &mdash; command, code and SQL injection, path traversal, format
-	string, regex injection and unsafe deserialization. The literal and
-	call-pattern queries (hard-coded credentials, insecure randomness,
-	world-writable file) are not.
+	For a sink-based query suppression happens during extraction, so a
+	suppressed sink never appears in <code>taint_sinks</code>,
+	<code>taint_flows</code> or any output format. The literal and call-pattern
+	queries (hard-coded credentials, insecure randomness, world-writable file)
+	are evaluated when the query runs: the extractor records each comment in the
+	<code>suppressions</code> table and the engine drops a result whose line is
+	silenced for that query's id. The query id is the one in brackets on each
+	result.
 </p>
 
 <h2>What it deliberately does not report</h2>

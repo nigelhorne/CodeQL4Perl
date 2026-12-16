@@ -71,6 +71,8 @@ sub run_query {
     }
     $sth->finish;
 
+    $self->_drop_suppressed($query, $compiled, $wants_path, \@rows, \@paths);
+
     my @order = sort {
         my ($af, $al, $ac) = _sort_key($rows[$a]);
         my ($bf, $bl, $bc) = _sort_key($rows[$b]);
@@ -191,6 +193,55 @@ sub _query_id {
     close $fh;
     return $1 if $text =~ /^\s*\*\s*\@id\s+(\S+)/m;
     return undef;
+}
+
+# An inline `# codeql4perl-ignore` comment on a finding's line silences it.
+# Sink-based findings lose their suppressed sinks during extraction; the
+# literal and call-pattern queries are evaluated here, so their results are
+# filtered against the suppressions the extractor recorded.  A bare comment
+# (empty query id) silences every query.
+sub _drop_suppressed {
+    my ($self, $query, $compiled, $wants_path, $rows, $paths) = @_;
+
+    my $id = $query->{meta}{id};
+    return unless @$rows && defined $id && length $id;
+
+    my $dbh = $self->{db}->dbh;
+    my $sth = $dbh->prepare(q{SELECT 1 FROM suppressions s
+        JOIN files f ON f.id = s.file
+        WHERE f.path = ? AND s.line = ?
+          AND (s.query_id = '' OR s.query_id = ?)
+        LIMIT 1});
+
+    my (%checked, @kept, @kept_paths);
+    for my $i (0 .. $#$rows) {
+        my $row = $rows->[$i];
+        my $loc;
+        for my $j (0 .. $#{ $compiled->{columns} }) {
+            next unless $compiled->{columns}[$j] eq 'node';
+            my $cell = $row->[$j];
+            last unless ref $cell eq 'HASH' && defined $cell->{file};
+            $loc = $cell;
+            last;
+        }
+        my $drop = 0;
+        if ($loc) {
+            my $key = "$loc->{file}\0$loc->{line}";
+            if (!exists $checked{$key}) {
+                $sth->execute($loc->{file}, $loc->{line}, $id);
+                my $hit = $sth->fetchrow_arrayref;
+                $sth->finish;
+                $checked{$key} = $hit ? 1 : 0;
+            }
+            $drop = $checked{$key};
+        }
+        next if $drop;
+        push @kept, $row;
+        push @kept_paths, $paths->[$i] if $wants_path;
+    }
+    @$rows  = @kept;
+    @$paths = @kept_paths if $wants_path;
+    return;
 }
 
 # Every .ql file in a pack directory, in a stable order.

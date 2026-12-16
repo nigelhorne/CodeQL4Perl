@@ -279,6 +279,13 @@ our @TABLES = (
         name  TEXT PRIMARY KEY,
         value TEXT
     )},
+
+    q{CREATE TABLE suppressions (
+        id       INTEGER PRIMARY KEY,
+        file     INTEGER,
+        line     INTEGER,
+        query_id TEXT
+    )},
 );
 
 our @INDEXES = (
@@ -310,6 +317,7 @@ our @INDEXES = (
     'CREATE INDEX idx_sanitized_var ON sanitized_vars(var)',
     'CREATE INDEX idx_sinks_call ON taint_sinks(call)',
     'CREATE INDEX idx_imports_file ON imports(file)',
+    'CREATE INDEX idx_suppressions_file ON suppressions(file, line)',
 );
 
 # ---------------------------------------------------------------------------

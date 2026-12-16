@@ -319,21 +319,21 @@ the one the baseline recorded. It works with every output format, and
 | `perl/regex-injection` | Tainted data compiled with `qr//` | 1333/730 | warning |
 | `perl/unsafe-deserialization` | Tainted data passed to `Storable::thaw`, `YAML::Load`, ... | 502 | error |
 | `perl/insecure-randomness` | `rand`/`srand` generating tokens, passwords, salts, keys | 338 | warning |
-| `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values; a `qr//` pattern is not a value, so it is not reported | 798 | error |
+| `perl/hardcoded-credentials` | Passwords, keys and tokens assigned literal values; a `qr//` pattern is not a value, a resource locator such as `path:/...` or a file path is not a secret, and a literal under `t/` is a test fixture, so none is reported | 798 | error |
 | `perl/world-writable-file` | `chmod` with `0777`, `0666` and similar modes | 732 | warning |
 | `perl/metrics` | Database statistics (a `metric` query, not a finding) | - | - |
 
 ### Suppressing a finding
 
-An accepted finding from a sink-based query can be marked in place with a
-comment on the sink's line:
+An accepted finding can be marked in place with a comment on the line it is
+reported at:
 
 ```perl
 system("ls $dir");   # codeql4perl-ignore [perl/command-injection]
 ```
 
 On a line of its own the comment applies to the next line, which suits a
-multi-line call, and without a query id it silences every sink-based query on
+multi-line call, and without a query id it silences every query's finding on
 that line:
 
 ```perl
@@ -343,11 +343,13 @@ mkdir($dir);
 mkdir($cache);       # codeql4perl-ignore
 ```
 
-Suppression happens during extraction, so suppressed sinks never appear in
-`taint_sinks`, `taint_flows` or any output format. The query id is the one in
-brackets on each result. Only the sink-based queries are affected (command,
-code and SQL injection, path traversal, format string, regex injection and
-unsafe deserialization); the literal- and call-pattern queries are not.
+For a sink-based query suppression happens during extraction, so a suppressed
+sink never appears in `taint_sinks`, `taint_flows` or any output format. The
+literal and call-pattern queries (hard-coded credentials, insecure randomness,
+world-writable file) are evaluated when the query runs: the extractor records
+each comment in the `suppressions` table and the engine drops a result whose
+line is silenced for that query's id. The query id is the one in brackets on
+each result.
 
 ## How it works
 
@@ -720,7 +722,7 @@ tags; SARIF output with rules, regions, severity and fingerprints.
 prove -Ilib t
 ```
 
-505 assertions across thirty-two files: the interpolation scanner, the
+507 assertions across thirty-two files: the interpolation scanner, the
 extractor's facts, the taint analysis and every query against a vulnerable
 fixture (all expected findings, and no findings for safe patterns such as
 `quotemeta`, bound SQL parameters, validated input, multi-argument `system`, a value
@@ -752,7 +754,8 @@ the loop nor captures a later `my $x` in the same block), package variables in
 two packages sharing one file staying separate while a lexical crosses the
 package line, subroutine references such as `&Foo::bar` not being recorded as
 variables, inline `codeql4perl-ignore` comments removing only the named
-query's sinks, imported and package-qualified calls reaching sinks in another
+query's findings, for sink-based and literal queries alike, imported and
+package-qualified calls reaching sinks in another
 module, per-package import resolution when one file has two packages, class
 methods reached through `new` and `bless` objects, an object built in one file
 dispatching its method after being passed to a helper in another (with two
@@ -766,7 +769,9 @@ not inheriting its receiver's taint and a method name not matching an unrelated
 same-named sub, each sanitiser clearing only its own sink kinds as the
 `Assignment` view reports them, a list or hash of password test labels not being
 a credential while a scalar of the same name is and a credential in a hash slot
-being reported while a slot of another name is not, `chmod`, `utime` and `printf` reporting only
+being reported while a slot of another name is not, a resource locator or file
+path named `$secret` not being a credential while a plain value of the same
+name is and a literal under `t/` not being reported, `chmod`, `utime` and `printf` reporting only
 their dangerous arguments, an unresolved method call on an unknown receiver not
 passing its argument through when the project defines a sub of that name while
 a library method of a name the project never defines still does, SARIF
@@ -787,7 +792,7 @@ page, plus the index page's query count, against the ids, CWE tags, severities
 and counts in `ql/perl/security/`.
 
 Runs on its own source (`bin/codeql4perl database create db --source-root lib`)
-extracts 6,964 lines of Perl in about 4 seconds, most of it PPI parsing. It
+extracts 7,047 lines of Perl in about 4 seconds, most of it PPI parsing. It
 reports three findings, all expected rather than bugs: a baseline log named on
 the command line (`CodeQL4Perl/CLI.pm:407`), the `-o` output path passed to
 `open` by `_emit` (`CLI.pm:452`), and a query file taken from `@argv`

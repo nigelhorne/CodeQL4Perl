@@ -297,6 +297,7 @@ sub extract_source {
     $self->{text}    = $text;
     $self->{pkg}     = 'main';
     $self->{suppressions} = _parse_suppressions($doc, $text);
+    $self->_record_suppressions($file_id);
     $self->{counts}{files}++;
     $self->{counts}{lines} += $lines;
 
@@ -2046,6 +2047,29 @@ sub _sink_suppressed {
     return 1 if $entry->{all};
     my $id = $SINK_QUERY_ID{$kind} or return 0;
     return $entry->{ids}{$id} ? 1 : 0;
+}
+
+# Inline suppressions are also stored as facts, because the literal and
+# call-pattern queries are evaluated when the query runs, after extraction
+# has finished.  A bare comment records one row with an empty query id.  The
+# same entry is stored for the comment's own line and for the next line when
+# the comment stands alone, so the engine asks only about the reported line.
+sub _record_suppressions {
+    my ($self, $file_id) = @_;
+    my $suppressions = $self->{suppressions} or return 1;
+    my $db = $self->{db};
+    for my $line (sort { $a <=> $b } keys %$suppressions) {
+        my $entry = $suppressions->{$line};
+        if ($entry->{all}) {
+            $db->insert('suppressions',
+                { file => $file_id, line => $line, query_id => '' });
+            next;
+        }
+        $db->insert('suppressions',
+            { file => $file_id, line => $line, query_id => $_ })
+            for sort keys %{ $entry->{ids} };
+    }
+    return 1;
 }
 
 # ---------------------------------------------------------------------------

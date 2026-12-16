@@ -28,7 +28,7 @@ our $VERSION = '1.0.0';
 # Bump when the DDL in CodeQL4Perl::Schema changes.  open() refuses a database
 # built by an older schema, so a missing column is reported here with the fix
 # instead of surfacing later as a raw SQL error.
-our $SCHEMA_VERSION = '1.1';
+our $SCHEMA_VERSION = '1.2';
 
 our $DB_SUBDIR   = 'db-perl';
 our $DB_FILENAME = 'perl.db';

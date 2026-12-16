@@ -18,3 +18,9 @@ mkdir($name);
 
 # codeql4perl-ignore [perl/command-injection]
 mkdir($name);        # finding: the id does not silence a path sink
+
+# codeql4perl-ignore [perl/hardcoded-credentials]
+my $password = 'hunter2';
+my $api_key  = 'AKIAIOSFODNN7EXAMPLE';
+my $secret   = 'letmein';   # codeql4perl-ignore
+my $auth_token = 'letmein';   # codeql4perl-ignore [perl/path-traversal]

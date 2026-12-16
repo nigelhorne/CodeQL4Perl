@@ -39,6 +39,8 @@ is_deeply(lines('ql/perl/security/CommandInjection.ql'), [ 10, 12 ],
     'the named id silences its sink; a bare and a wrong id do not');
 is_deeply(lines('ql/perl/security/PathTraversal.ql'), [ 15, 20 ],
     'a standalone comment silences the next line, a wrong id does not');
+is_deeply(lines('ql/perl/security/HardcodedCredentials.ql'), [ 24, 26 ],
+    'a literal finding honours a named or bare comment, and a wrong id does not');
 
 my $sinks = $db->select_all(
     q{SELECT kind, COUNT(*) AS n FROM taint_sinks GROUP BY kind ORDER BY kind});
